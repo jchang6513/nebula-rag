@@ -21,6 +21,16 @@ umap-learn + scikit-learn HDBSCAN、FastAPI + WebSocket、Claude API（選用，
   - axis：概念星團的主軸兩端標籤 [左, 右]（成員在嵌入空間第一主成分的兩端筆記）；point.ax 是該點在主軸上的位置 0–1，供「展開星團」排列
 - POST /api/search {q, mode:"direct"|"agent"} → {trace_id}；M2 先同步跑完，事件存 data/traces/<id>.jsonl，前端以 GET /api/traces/<id> 取回重播（M3 改經 WS /ws 即時推送）
 - GET /api/traces → 最近的搜尋 [{trace_id,q,mode,mtime}]；GET /api/docs/<id> → {id,title,topic,theme,text}
+- 寫入（M4）：
+  - GET /api/docs → 筆記清單 [{id,title,cluster,chars,chunks}]
+  - POST /api/docs {title(1–200), text(≤20000), topic?, theme?} → doc.upserted 事件；id 由伺服器配（n### 接續編號）
+  - PUT /api/docs/<id> {title, text, topic?, theme?} → doc.upserted 事件（prev_cluster 為修改前的星團）
+  - DELETE /api/docs/<id> → doc.deleted 事件
+  - POST /api/layout/rebuild → layout.rebuilt 事件；前端接著重新取 /api/layout
+  - GET /api/export → 全部筆記 [{id,title,topic,theme,text}]，格式同 samples/notes.json，可再 ingest
+  - 寫入事件另附加到 data/writes.jsonl（M3 改經 WS 推送）
+  - 放置規則：xyz＝存下的 UMAP transform()；星團＝嵌入空間最近 5 則筆記的多數星團（同票取最近者）；
+    ax＝同星團鄰居 ax 的相似度加權平均。星團的中心與名稱在重建前不變，size 會更新。
 - 事件（皆含 trace_id、seq、t_ms、type）：
   - trace.start {q,mode,n_points}
   - llm.rewrite（M5）
@@ -30,7 +40,10 @@ umap-learn + scikit-learn HDBSCAN、FastAPI + WebSocket、Claude API（選用，
   - rerank.done {items:[{id,score}],model}：交叉編碼器分數 0–1，前 5
   - answer.cited {text,cites:[id],generator:"rule"|"llm"}：重排分數 ≥0.2 且 ≥ 第一名 40% 才算引用
   - trace.end {ms}
-  - 寫入（M4）：doc.upserted、doc.deleted、layout.rebuilt
+  - 寫入（M4，不含 seq／t_ms）：
+    - doc.upserted {id,title,xyz,cluster,ax,prev_cluster|null,chunks,neighbors:[id]}
+    - doc.deleted {id,cluster}
+    - layout.rebuilt {version,n_points,n_clusters}
 
 ## 原則
 - 視覺化是事件重播：每一格只用當下已知的資訊；候選出現前不得暗示答案。示意步驟標 simulated。
@@ -48,8 +61,11 @@ make dev       # http://127.0.0.1:8000
 - Qdrant 本機模式一個資料夾只能被一個程序開啟：跑 ingest／layout 前先停掉 make dev。
 - 網址加 `?t=<trace_id>` 可重播存下的搜尋；重播時空白鍵播放／暫停，左右鍵逐步。
 - 範例資料 bge-small 的近鄰只有約三成同主題（bge-base 約四成），分群不會和人工標的 topic 完全一致，這是嵌入本身的特性，不要硬調。
+- 網頁上的新增／修改／刪除直接寫進 Qdrant 與 layout.json，不需停機。**`make ingest` 會整批重建、覆蓋網頁上的變動**，要保留就先從清單頁「匯出 JSON」（/api/export），再 `python -m server.ingest <匯出檔>`。
+- 筆記編號不重用：刪掉的編號記在 data/writes.jsonl，舊的搜尋紀錄才不會指到別則筆記。
+- 重建版面（網頁按鈕或 make layout）會把新版面旋轉、平移對齊上一版：只多一則筆記時星的位移中位數約 40（半徑 300），沒變動時完全不動。星團與領域的分法仍可能改變——範例只有幾十則，分群本來就敏感。
 - Hugging Face 新版把模型檔存在共用的 `.cache/hf/hub/blobs/`，刪 models-- 資料夾不會釋放空間。
 
 ## 里程碑
-M0 環境 ✅ → M1 真實版面 ✅ → M2 搜尋與重播（播放控制列）✅ → M3 WebSocket 即時 → M4 寫入同步 →
+M0 環境 ✅ → M1 真實版面 ✅ → M2 搜尋與重播（播放控制列）✅ → M3 WebSocket 即時 → M4 寫入同步 ✅ →
 M5 LLM 代理模式（Q1/Q2、取回未引用 vs 被引用）→ M6 Three.js → M7 外部 RAG 轉接器

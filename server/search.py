@@ -23,6 +23,12 @@ CITE_MIN, CITE_REL = 0.2, 0.4  # 被引用：重排分數 ≥0.2 且 ≥ 第一�
 _lock = threading.Lock()  # 模型與 Qdrant 本機模式都不保證執行緒安全
 
 
+def _chunk_key(c: dict) -> tuple[str, int]:
+    """依筆記、再依切塊序號排序（字串排序會把 #10 排在 #2 前面）。"""
+    nid, _, i = c["chunk_id"].rpartition("#")
+    return nid, int(i) if i.isdigit() else 0
+
+
 class Index:
     """伺服器啟動時載入：版面、UMAP 模型、每則筆記的向量與內文。"""
 
@@ -31,18 +37,61 @@ class Index:
         self.layout = json.loads((config.LAYOUT_DIR / "layout.json").read_text(encoding="utf-8"))
         u = joblib.load(config.LAYOUT_DIR / "umap.joblib")
         self.umap, self.center, self.scale = u["umap"], u["center"], u["scale"]
+        self.rot, self.shift = u.get("rot", np.eye(3)), u.get("shift", np.zeros(3))  # 重建時對齊上一版的旋轉與平移
         notes, self.M = store.note_vectors()
         self.ids = [n["note_id"] for n in notes]
         self.row = {i: k for k, i in enumerate(self.ids)}
         self.xyz = {p["id"]: np.array(p["xyz"]) for p in self.layout["points"]}
         self.docs = {}
-        for ch in sorted(store.all_chunks(with_vectors=False), key=lambda c: c["chunk_id"]):
+        for ch in sorted(store.all_chunks(with_vectors=False), key=_chunk_key):
             d = self.docs.setdefault(ch["note_id"], {k: ch[k] for k in ("title", "topic", "theme")} | {"chunks": {}})
             d["chunks"][ch["chunk_id"]] = ch["text"]
 
+    # ── M4 單筆寫入：只改記憶體裡的索引與 layout.json，不重算 UMAP ──
+    def point(self, nid: str) -> dict | None:
+        return next((p for p in self.layout["points"] if p["id"] == nid), None)
+
+    def _resize(self, cid: str, d: int):
+        cl = {c["id"]: c for c in self.layout["clusters"]}
+        c = cl.get(cid)
+        while c:  # 概念星團與所屬領域一起加減
+            c["size"] = max(0, c.get("size", 0) + d)
+            c = cl.get(c.get("parent"))
+
+    def drop(self, nid: str) -> dict | None:
+        """從索引移除一則筆記，回傳它原本的版面點。"""
+        p = self.point(nid)
+        if nid in self.row:
+            k = self.row[nid]
+            self.M = np.delete(self.M, k, axis=0)
+            self.ids.pop(k)
+            self.row = {i: j for j, i in enumerate(self.ids)}
+        self.xyz.pop(nid, None)
+        self.docs.pop(nid, None)
+        if p:
+            self.layout["points"].remove(p)
+            self._resize(p["cluster"], -1)
+        return p
+
+    def put(self, nid: str, v: np.ndarray, point: dict, doc: dict):
+        self.M = np.vstack([self.M, v[None, :]]) if len(self.ids) else v[None, :]
+        self.ids.append(nid)
+        self.row[nid] = len(self.ids) - 1
+        self.xyz[nid] = np.array(point["xyz"])
+        self.docs[nid] = doc
+        self.layout["points"].append(point)
+        self._resize(point["cluster"], +1)
+
+    def save(self):
+        """先寫暫存檔再改名，寫到一半中斷也不會留下壞掉的 layout.json。"""
+        p = config.LAYOUT_DIR / "layout.json"
+        tmp = p.with_suffix(".tmp")
+        tmp.write_text(json.dumps(self.layout, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(p)
+
     def to_xyz(self, v: np.ndarray) -> list[float]:
         y = self.umap.transform(v[None, :])[0]
-        return np.round((y - self.center) * self.scale, 2).astype(float).tolist()
+        return [round(float(a), 2) for a in ((y - self.center) * self.scale) @ self.rot + self.shift]  # 先轉 Python float 再取兩位，避免 float32 尾數
 
     def doc(self, nid: str) -> dict | None:
         d = self.docs.get(nid)

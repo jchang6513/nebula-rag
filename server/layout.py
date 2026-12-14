@@ -25,14 +25,34 @@ def _assign_noise(labels: np.ndarray, X: np.ndarray) -> np.ndarray:
     return np.array([remap[l] for l in labels])
 
 
-def _name(members: list[dict], key: str, fallback: str) -> str:
-    """有 topic／theme 中繼資料且過半一致就用它；否則用最靠近中心那則的標題。"""
+def _name(members: list[dict], key: str, fallback: str, mix: bool = False) -> str:
+    """有 topic／theme 中繼資料且過半一致就用它；mix=True（領域層）時沒有過半就列前兩名，
+    例如「科技／寫作」，比單一筆記標題更看得出領域涵蓋什麼；其餘用最靠近中心那則的標題。"""
     vals = [m.get(key) for m in members if m.get(key)]
     if vals:
-        v, c = Counter(vals).most_common(1)[0]
-        if c * 2 >= len(members):
-            return v
+        top = Counter(vals).most_common(2)
+        if top[0][1] * 2 >= len(members):
+            return top[0][0]
+        if mix and len(top) > 1:
+            return f"{top[0][0]}／{top[1][0]}"
     return fallback
+
+
+def _align(ids: list[str], xyz: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """把新版面旋轉、平移到和上一版對齊（Procrustes），回傳 (旋轉矩陣 R, 平移 t)：對齊後＝xyz @ R + t。
+    UMAP 每次重算的方向是任意的，範例資料只有幾十則，多一則就可能整張圖翻轉；
+    對齊後星會留在原本的方位附近，使用者才認得出重建前後的對應。"""
+    try:
+        prev = {p["id"]: p["xyz"] for p in json.loads((config.LAYOUT_DIR / "layout.json").read_text(encoding="utf-8"))["points"]}
+    except (OSError, ValueError, KeyError):
+        prev = {}
+    common = [i for i, nid in enumerate(ids) if nid in prev]
+    if len(common) < 5:
+        return np.eye(3), np.zeros(3)
+    from scipy.linalg import orthogonal_procrustes
+    A, B = xyz[common], np.array([prev[ids[i]] for i in common])
+    R, _ = orthogonal_procrustes(A - A.mean(0), B - B.mean(0))
+    return R, B.mean(0) - A.mean(0) @ R
 
 
 def build():
@@ -43,11 +63,13 @@ def build():
     print(f"{n} 則筆記，UMAP 3D 中…")
     import umap  # 匯入很慢，放進函式裡
     reducer = umap.UMAP(n_components=3, n_neighbors=min(8, n - 1), min_dist=0.1,
-                        metric="cosine", random_state=42)
+                        metric="cosine", random_state=42, compatibility_layout=True)
     Y = reducer.fit_transform(M)
     center = Y.mean(0)
     scale = RADIUS / np.percentile(np.linalg.norm(Y - center, axis=1), 95)
     xyz = ((Y - center) * scale).astype(np.float64)
+    R, t = _align([m["note_id"] for m in notes], xyz)
+    xyz = xyz @ R + t
 
     # 第一層（概念）：在 3D 版面上分群，讓看到的群聚和星團一致
     fine = _assign_noise(HDBSCAN(min_cluster_size=3, min_samples=2).fit_predict(xyz), xyz)
@@ -68,7 +90,7 @@ def build():
         mem = [notes[i] for i in idx]
         cen = xyz[idx].mean(0)
         central = mem[int(np.argmin(np.linalg.norm(xyz[idx] - cen, axis=1)))]["title"]
-        clusters.append({"id": f"g{g}", "level": 2, "name": _name(mem, "theme", central), "parent": None, "central": central,
+        clusters.append({"id": f"g{g}", "level": 2, "name": _name(mem, "theme", central, mix=True), "parent": None, "central": central,
                          "centroid": cen.round(2).tolist(), "axis": None, "size": len(idx)})
     ax = np.zeros(n)
     for f in range(kf):
@@ -102,7 +124,8 @@ def build():
     config.LAYOUT_DIR.mkdir(parents=True, exist_ok=True)
     (config.LAYOUT_DIR / "layout.json").write_text(json.dumps(out, ensure_ascii=False), encoding="utf-8")
     # 存下 UMAP 模型與縮放參數：新點／查詢用 transform() 放進同一個空間
-    joblib.dump({"umap": reducer, "center": center, "scale": scale}, config.LAYOUT_DIR / "umap.joblib")
+    # 世界座標＝((y - center) * scale) @ rot + shift
+    joblib.dump({"umap": reducer, "center": center, "scale": scale, "rot": R, "shift": t}, config.LAYOUT_DIR / "umap.joblib")
     print(f"{kf} 個概念星團、{coarse.max() + 1} 個領域 → {config.LAYOUT_DIR / 'layout.json'}")
     for c in clusters:
         print(f"  {c['id']:>4} {c['name']}（{c['size']}）" + (f" ← {c['parent']}" if c["parent"] else ""))

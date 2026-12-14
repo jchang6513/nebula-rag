@@ -1,14 +1,15 @@
-"""FastAPI：/api/layout、/api/search、/api/traces、/api/docs，並提供 web/ 靜態檔。
+"""FastAPI：/api/layout、/api/search、/api/traces、/api/docs（含 M4 寫入）、/api/export，並提供 web/ 靜態檔。
 
 WebSocket /ws 屬於 M3；M2 由前端以 GET /api/traces/<id> 取回事件後重播。
 """
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import config, models, search, store
+from . import config, models, search, store, write
 
 STATE: dict = {}
 
@@ -26,6 +27,18 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="星雲 RAG", lifespan=lifespan)
+
+
+@app.exception_handler(write.WriteError)
+def write_error(_: Request, e: write.WriteError):
+    return JSONResponse({"detail": str(e)}, status_code=e.status)
+
+
+class DocReq(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+    text: str = Field(default="", max_length=20000)
+    topic: str | None = Field(default=None, max_length=50)
+    theme: str | None = Field(default=None, max_length=50)
 
 
 class SearchReq(BaseModel):
@@ -65,6 +78,38 @@ def get_doc(nid: str):
     if not d:
         raise HTTPException(404, "找不到這則筆記")
     return d
+
+
+@app.get("/api/docs")
+def list_docs():
+    return write.listing(STATE["ix"])
+
+
+@app.post("/api/docs")
+def create_doc(req: DocReq):
+    return write.upsert(STATE["ix"], None, req.title, req.text, req.topic, req.theme)
+
+
+@app.put("/api/docs/{nid}")
+def update_doc(nid: str, req: DocReq):
+    return write.upsert(STATE["ix"], nid, req.title, req.text, req.topic, req.theme)
+
+
+@app.delete("/api/docs/{nid}")
+def delete_doc(nid: str):
+    return write.delete(STATE["ix"], nid)
+
+
+@app.post("/api/layout/rebuild")
+def rebuild_layout():
+    STATE["ix"], ev = write.rebuild()
+    return ev
+
+
+@app.get("/api/export")
+def export_docs():
+    return JSONResponse(write.export(STATE["ix"]),
+                        headers={"Content-Disposition": 'attachment; filename="notes-export.json"'})
 
 
 app.mount("/", StaticFiles(directory=config.ROOT / "web", html=True), name="web")
