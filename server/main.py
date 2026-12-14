@@ -36,7 +36,7 @@ def write_error(_: Request, e: write.WriteError):
 
 class DocReq(BaseModel):
     title: str = Field(min_length=1, max_length=200)
-    text: str = Field(default="", max_length=20000)
+    text: str = Field(default="", max_length=100000)
     topic: str | None = Field(default=None, max_length=50)
     theme: str | None = Field(default=None, max_length=50)
 

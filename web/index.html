@@ -181,6 +181,7 @@ body.playing #hint{display:none}
  .ref li:hover{background:rgba(143,211,255,.08)}
 }
 /* M4 寫入表單與筆記清單 */
+#dtx{white-space:pre-wrap;word-break:break-word}
 #sheet textarea{width:100%;min-height:150px;padding:10px 14px;border-radius:12px;border:1px solid var(--line);background:rgba(255,255,255,.05);font-size:16px;line-height:1.6;resize:vertical;font-family:inherit;color:inherit}
 #sheet label.note{display:block;margin:10px 0 4px}
 #sheet input:focus,#sheet textarea:focus{outline:none;border-color:var(--cy)}
@@ -519,7 +520,7 @@ function answer(e){
  <h2>${esc(S.q)}</h2>
  <p>${esc(e.text)}</p>
  <ul class="ref">${S.top.map(n=>`<li data-id="${esc(n.id)}">${S.cites.includes(n.id)?'◆ ':''}${esc(n.title)}<span>${(n.sim*100|0)}%</span></li>`).join('')}</ul>
- <p class="note">${e.generator==='rule'?'離線模式：摘錄被引用筆記的第一句（未使用 LLM）':'由 LLM 生成'}。百分比是重排模型的相關度，◆ 為被引用。</p>
+ <p class="note">${e.generator==='rule'?'離線模式：摘錄被引用筆記中命中段落的第一句（未使用 LLM）':'由 LLM 生成'}。百分比是重排模型的相關度，◆ 為被引用。</p>
  <div class="row"><button type="button" data-act="replay">從頭重播</button><button type="button" data-act="reset">回到星雲</button></div>`);
 }
 function reset(keepUrl){R=null;S=null;playerUI();notes.forEach(n=>n.sa=1);Object.assign(camT,center());zoomT=1;closeSheet();if(!keepUrl&&location.search)history.replaceState(null,'',location.pathname)}
@@ -600,7 +601,7 @@ function createForm(){
  sel=null;
  sheet(`${X}<h2>新增一則筆記</h2>
  <label class="note" for="ft">標題</label><input id="ft" maxlength="200" placeholder="例如：注意力是稀缺資源" autocomplete="off">
- <label class="note" for="fx">內文</label><textarea id="fx" maxlength="20000" placeholder="貼上筆記內容；長文會自動切成約 300 字一段"></textarea>
+ <label class="note" for="fx">內文</label><textarea id="fx" maxlength="100000" placeholder="貼上筆記內容；長文會自動切成約 300 字一段"></textarea>
  <p class="note">系統會切塊、嵌入向量，再依最相近的筆記決定它落在哪個星團。⌘／Ctrl＋Enter 送出。</p>
  <div class="row"><button type="button" class="go" data-act="create">嵌入並放入星雲</button></div>
  <div class="row sec"><button type="button" data-act="import">匯入 Markdown／文字檔</button><button type="button" data-act="list">所有筆記</button></div>`);
@@ -610,7 +611,7 @@ function editForm(n){
  sel=n;
  sheet(`${X}<h2>修改筆記</h2>
  <label class="note" for="ft">標題</label><input id="ft" maxlength="200" value="${esc(n.title)}" autocomplete="off">
- <label class="note" for="fx">內文</label><textarea id="fx" maxlength="20000" disabled>載入中…</textarea>
+ <label class="note" for="fx">內文</label><textarea id="fx" maxlength="100000" disabled>載入中…</textarea>
  <p class="note">儲存後重新切塊、嵌入，這顆星會移到新位置；其他星不動。</p>
  <div class="row"><button type="button" class="go" data-act="save" disabled>儲存並重新嵌入</button><button type="button" data-act="view">取消</button></div>`);
  api(`api/docs/${encodeURIComponent(n.id)}`).then(d=>{const t=$('fx');if(sel!==n||!t)return;t.value=d.text||'';t.disabled=false;sh.querySelector('[data-act="save"]').disabled=false;$('ft').focus()})
@@ -689,7 +690,7 @@ $('file').onchange=async e=>{
   try{
    let t=await f.text(),title=f.name.replace(/\.(md|markdown|txt)$/i,'');
    const m=t.match(/^\s*#\s+(.+)/);if(m){title=m[1].trim();t=t.slice(m.index+m[0].length)}
-   t=t.trim();if(t.length>20000)t=t.slice(0,20000);
+   t=t.trim();if(t.length>100000){t=t.slice(0,100000);toast(`〈${title}〉超過十萬字，只匯入前十萬字`);await new Promise(r=>setTimeout(r,1500))}
    toast(`匯入 ${i+1}/${fs.length}：${title}`);
    const ev=await send('api/docs','POST',{title:title.slice(0,200)||'未命名',text:t});
    if(!ok)prepWrite();landed(ev);ok++;

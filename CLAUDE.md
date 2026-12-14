@@ -23,7 +23,7 @@ umap-learn + scikit-learn HDBSCAN、FastAPI + WebSocket、Claude API（選用，
 - GET /api/traces → 最近的搜尋 [{trace_id,q,mode,mtime}]；GET /api/docs/<id> → {id,title,topic,theme,text}
 - 寫入（M4）：
   - GET /api/docs → 筆記清單 [{id,title,cluster,chars,chunks}]
-  - POST /api/docs {title(1–200), text(≤20000), topic?, theme?} → doc.upserted 事件；id 由伺服器配（n### 接續編號）
+  - POST /api/docs {title(1–200), text(≤100000), topic?, theme?} → doc.upserted 事件；id 由伺服器配（n### 接續編號）
   - PUT /api/docs/<id> {title, text, topic?, theme?} → doc.upserted 事件（prev_cluster 為修改前的星團）
   - DELETE /api/docs/<id> → doc.deleted 事件
   - POST /api/layout/rebuild → layout.rebuilt 事件；前端接著重新取 /api/layout
@@ -37,8 +37,8 @@ umap-learn + scikit-learn HDBSCAN、FastAPI + WebSocket、Claude API（選用，
   - query.embedded {xyz,dim,model}：xyz 由存下的 UMAP transform() 算出
   - index.hop {from,to,layer,sim,simulated:true}：Qdrant 不公開 HNSW 走訪路徑，以真實相似度在分層近鄰圖上貪婪走訪示意
   - retrieve.candidates {items:[{id,score,chunk_id}]}：切塊檢索後依筆記取最高分，前 20
-  - rerank.done {items:[{id,score}],model}：交叉編碼器分數 0–1，前 5
-  - answer.cited {text,cites:[id],generator:"rule"|"llm"}：重排分數 ≥0.2 且 ≥ 第一名 40% 才算引用
+  - rerank.done {items:[{id,score,chunk_id}],model}：交叉編碼器分數 0–1，前 5；chunk_id 是該筆記被比對的切塊
+  - answer.cited {text,cites:[id],generator:"rule"|"llm"}：rule 版摘錄被引用切塊的第一句（≤100 字）；重排分數 ≥0.2 且 ≥ 第一名 40% 才算引用
   - trace.end {ms}
   - 寫入（M4，不含 seq／t_ms）：
     - doc.upserted {id,title,xyz,cluster,ax,prev_cluster|null,chunks,neighbors:[id]}
@@ -61,6 +61,7 @@ make dev       # http://127.0.0.1:8000
 - Qdrant 本機模式一個資料夾只能被一個程序開啟：跑 ingest／layout 前先停掉 make dev。
 - 網址加 `?t=<trace_id>` 可重播存下的搜尋；重播時空白鍵播放／暫停，左右鍵逐步。
 - 範例資料 bge-small 的近鄰只有約三成同主題（bge-base 約四成），分群不會和人工標的 topic 完全一致，這是嵌入本身的特性，不要硬調。
+- 切塊（server/ingest.py chunks）：依序在 Markdown 標題、空行、換行、句末標點、逗號切開，再合併到約 300 字；標題處一定開新塊；仍過長就硬切。切塊串起來等於原文。嵌入時在內文前加上「筆記標題＋所在的標題路徑」（payload.section）。
 - 網頁上的新增／修改／刪除直接寫進 Qdrant 與 layout.json，不需停機。**`make ingest` 會整批重建、覆蓋網頁上的變動**，要保留就先從清單頁「匯出 JSON」（/api/export），再 `python -m server.ingest <匯出檔>`。
 - 筆記編號不重用：刪掉的編號記在 data/writes.jsonl，舊的搜尋紀錄才不會指到別則筆記。
 - 重建版面（網頁按鈕或 make layout）會把新版面旋轉、平移對齊上一版：只多一則筆記時星的位移中位數約 40（半徑 300），沒變動時完全不動。星團與領域的分法仍可能改變——範例只有幾十則，分群本來就敏感。

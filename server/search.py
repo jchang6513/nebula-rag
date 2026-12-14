@@ -5,11 +5,12 @@
   query.embedded     {xyz, dim, model}               查詢向量用 UMAP transform() 放進同一個 3D 空間
   index.hop          {from, to, layer, sim, simulated:true}  HNSW 導航示意（Qdrant 不公開走訪路徑）
   retrieve.candidates{items:[{id, score, chunk_id}]} 向量檢索取回的候選筆記
-  rerank.done        {items:[{id, score}], model}    交叉編碼器重排後的前 K 則
+  rerank.done        {items:[{id, score, chunk_id}], model}    交叉編碼器重排後的前 K 則
   answer.cited       {text, cites:[id], generator}   回答與被引用的筆記
   trace.end          {ms}
 """
 import json
+import re
 import threading
 import time
 import uuid
@@ -119,16 +120,27 @@ def _hops(ix: Index, qv: np.ndarray) -> list[dict]:
     return out
 
 
+def _snippet(text: str, limit: int = 100) -> str:
+    """切塊的第一句有內容的話：先跳過 Markdown 標題行（標題只是主題，內文才回答問題），
+    去掉 Markdown 記號，在句末標點或換行處斷開，最多 limit 字。"""
+    body = "\n".join(l for l in text.splitlines() if not re.match(r"\s*#{1,6} ", l))
+    for src in (body, text):
+        for line in re.split(r"[。！？!?\n]", src):
+            line = re.sub(r"^[\s#>*\-|+\d.、)]+|\*\*|__|`", "", line).strip()
+            if len(line) >= 6:
+                return line if len(line) <= limit else line[:limit] + "…"
+    return text.strip()[:limit]
+
+
 def _answer(ix: Index, top: list[dict]) -> dict:
-    """離線回答：摘錄被引用筆記的第一句（M5 有 API 金鑰時改由 LLM 生成）。"""
+    """離線回答：摘錄被引用筆記中「被比對到的那個切塊」的第一句（M5 有 API 金鑰時改由 LLM 生成）。"""
     floor = max(CITE_MIN, top[0]["score"] * CITE_REL)
-    cites = [t["id"] for t in top if t["score"] >= floor] or [top[0]["id"]]
+    cites = [t for t in top if t["score"] >= floor] or [top[0]]
     parts = []
-    for nid in cites[:3]:
-        d = ix.doc(nid)
-        first = d["text"].split("。")[0].strip()
-        parts.append(f"〈{d['title']}〉提到：{first}。")
-    return {"text": "從你的筆記來看，" + "".join(parts), "cites": cites, "generator": "rule"}
+    for t in cites[:3]:
+        d = ix.docs[t["id"]]
+        parts.append(f"〈{d['title']}〉提到：{_snippet(d['chunks'][t['chunk_id']])}。")
+    return {"text": "從你的筆記來看，" + "".join(parts), "cites": [t["id"] for t in cites], "generator": "rule"}
 
 
 def run(ix: Index, q: str, mode: str = "direct") -> tuple[str, list[dict]]:
@@ -157,7 +169,8 @@ def run(ix: Index, q: str, mode: str = "direct") -> tuple[str, list[dict]]:
         # 重排：交叉編碼器逐一比對查詢與候選內文
         texts = [f"{ix.docs[c['id']]['title']}\n{ix.docs[c['id']]['chunks'][c['chunk_id']]}" for c in cand]
         scores = models.rerank(q, texts)
-        ranked = sorted(({"id": c["id"], "score": round(s, 4)} for c, s in zip(cand, scores)), key=lambda r: -r["score"])
+        ranked = sorted(({"id": c["id"], "score": round(s, 4), "chunk_id": c["chunk_id"]} for c, s in zip(cand, scores)),
+                        key=lambda r: -r["score"])
         top = ranked[:N_TOP]
         emit("rerank.done", items=top, model=config.RERANK_MODEL)
         emit("answer.cited", **_answer(ix, top))

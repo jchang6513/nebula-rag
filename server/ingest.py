@@ -12,30 +12,72 @@ from qdrant_client import models as qm
 from . import config, models, store
 
 
+# 由粗到細的切點：Markdown 標題前、空行後、換行後、句末標點後、逗號後。全是零寬切點，切完串起來等於原文
+_SPLITS = [r"(?=\n#{1,6} )", r"(?<=\n\n)", r"(?<=\n)", r"(?<=[。！？!?；;])", r"(?<=[，,、])"]
+_HEAD = re.compile(r"^\s*(#{1,6}) +(.+)", re.M)
+
+
+def _pieces(text: str, size: int, level: int = 0) -> list[str]:
+    """遞迴切成不超過 size 的片段；這一層切不開就換更細的切點，最後硬切。"""
+    if len(text) <= size:
+        return [text]
+    if level == len(_SPLITS):
+        return [text[i:i + size] for i in range(0, len(text), size)]
+    parts = [p for p in re.split(_SPLITS[level], text) if p]
+    if len(parts) == 1:
+        return _pieces(text, size, level + 1)
+    return [q for p in parts for q in _pieces(p, size, level + 1)]
+
+
 def chunks(text: str, size=config.CHUNK_CHARS) -> list[str]:
-    """依句號切句，累積到約 size 字一塊。"""
-    sents = [s for s in re.split(r"(?<=[。！？!?])", text) if s.strip()]
+    """片段依序合併到約 size 字一塊；遇到 Markdown 標題一定開新塊，讓每塊盡量是同一節。"""
     out, cur = [], ""
-    for s in sents:
-        if cur and len(cur) + len(s) > size:
+    for p in _pieces(text, size):
+        if not p.strip():  # 純空白（空行）併進目前這塊，不單獨成塊
+            cur += p
+            continue
+        # 標題前開新塊；但目前這塊太短（例如只有上一層標題）就留著，標題和下一節放在一起
+        if cur.strip() and (len(cur) + len(p) > size or (_HEAD.match(p) and len(cur.strip()) >= 40)):
             out.append(cur)
             cur = ""
-        cur += s
-    if cur:
+        cur += p
+    if cur.strip() or not out:
         out.append(cur)
-    return out or [""]
+    elif out:
+        out[-1] += cur
+    return out
+
+
+def sections(parts: list[str]) -> list[str]:
+    """每塊開頭所在的標題路徑，例如「核心要點 > 1. NVIDIA GTC」；嵌入時加在內文前，補足上下文。"""
+    stack, out = [], []
+    for c in parts:
+        m = _HEAD.match(c)
+        if m:  # 這塊以標題開頭：同層與更深的舊標題已經結束（這塊自己的標題在內文裡，不重複）
+            stack = [(l, t) for l, t in stack if l < len(m.group(1))]
+        out.append(" > ".join(t for _, t in stack))
+        for m in _HEAD.finditer(c):
+            lv = len(m.group(1))
+            stack = [(l, t) for l, t in stack if l < lv] + [(lv, m.group(2).strip().strip("*#").strip())]
+    return out
 
 
 def note_rows(n: dict) -> list[dict]:
     """一則筆記 → 切塊的 payload（Qdrant 裡每個切塊都帶完整的筆記中繼資料）。"""
+    parts = chunks(n.get("text", ""))
     return [{"chunk_id": f"{n['id']}#{i}", "note_id": n["id"], "title": n["title"],
-             "topic": n.get("topic", ""), "theme": n.get("theme", ""), "text": c}
-            for i, c in enumerate(chunks(n.get("text", "")))]
+             "topic": n.get("topic", ""), "theme": n.get("theme", ""), "section": sec, "text": c}
+            for i, (c, sec) in enumerate(zip(parts, sections(parts)))]
 
 
 def embed_rows(rows: list[dict]):
-    """嵌入「標題＋切塊內文」，標題也參與語意。"""
-    return models.embed_docs([f"{r['title']}\n{r['text']}" for r in rows])
+    """嵌入「筆記標題＋標題路徑＋切塊內文」：長文件的切塊單看內文常缺上下文。"""
+    return models.embed_docs([embed_text(r) for r in rows])
+
+
+def embed_text(r: dict) -> str:
+    head = r["title"] + (f"\n{r['section']}" if r.get("section") else "")
+    return f"{head}\n{r['text'].strip()}"
 
 
 def points(rows: list[dict], vecs) -> list[qm.PointStruct]:
