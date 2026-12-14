@@ -96,8 +96,13 @@ class Index:
 
     def doc(self, nid: str) -> dict | None:
         d = self.docs.get(nid)
-        return d and {"id": nid, "title": d["title"], "topic": d["topic"], "theme": d["theme"],
-                      "text": "".join(d["chunks"].values())}
+        if not d:
+            return None
+        ids, parts = list(d["chunks"]), list(d["chunks"].values())
+        from .ingest import sections  # 延遲載入：ingest 會載入 search 用不到的東西
+        return {"id": nid, "title": d["title"], "topic": d["topic"], "theme": d["theme"],
+                "text": "".join(parts),
+                "chunks": [{"id": i, "section": s, "text": t} for i, s, t in zip(ids, sections(parts), parts)]}
 
 
 def _hops(ix: Index, qv: np.ndarray) -> list[dict]:

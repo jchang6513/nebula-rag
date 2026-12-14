@@ -182,6 +182,10 @@ body.playing #hint{display:none}
 }
 /* M4 寫入表單與筆記清單 */
 #dtx{white-space:pre-wrap;word-break:break-word}
+#dtx .ck{border-left:2px solid var(--line);padding:2px 0 2px 10px;margin:0 0 8px}
+#dtx .ck b{display:block;font:600 11px/1.6 inherit;color:var(--mute);white-space:normal}
+#dtx .ck.hit{border-color:var(--cy);background:rgba(143,211,255,.06)}
+#dtx .ck.hit b{color:var(--cy)}
 #sheet textarea{width:100%;min-height:150px;padding:10px 14px;border-radius:12px;border:1px solid var(--line);background:rgba(255,255,255,.05);font-size:16px;line-height:1.6;resize:vertical;font-family:inherit;color:inherit}
 #sheet label.note{display:block;margin:10px 0 4px}
 #sheet input:focus,#sheet textarea:focus{outline:none;border-color:var(--cy)}
@@ -462,7 +466,7 @@ function applyEv(e,anim){
   if(anim&&ST.wave&&S.qp&&S.cand.size){S.wave={t0:now,R:Math.max(...[...S.cand].map(n=>dist(n.b,S.qp)))*1.15,dur:1100}}else setCandSA();
   break;
  case 'rerank.done':
-  S.wave=null;S.stage=3;S.top=e.items.map(r=>{const n=byId.get(r.id);if(n)n.sim=r.score;return n}).filter(Boolean);
+  S.wave=null;S.stage=3;S.top=e.items.map(r=>{const n=byId.get(r.id);if(n){n.sim=r.score;n.hitChunk=r.chunk_id}return n}).filter(Boolean);
   notes.forEach(n=>n.sa=S.top.includes(n)?1:S.cand.has(n)?.25:.06);
   fit(S.top,1.6);break;
  case 'answer.cited':{
@@ -516,11 +520,12 @@ function drawSearch(t){
  else{const a=pj(S.ans),pulse=1+Math.sin(t/300)*.08;cx.globalAlpha=1;cx.drawImage(glow(ACC()),a.x-r*pulse,a.y-r*pulse,r*2*pulse,r*2*pulse)}
 }
 function answer(e){
+ S.ansEv=e;
  sheet(`<button class="x" type="button" data-act="close" aria-label="關閉">×</button>
  <h2>${esc(S.q)}</h2>
  <p>${esc(e.text)}</p>
  <ul class="ref">${S.top.map(n=>`<li data-id="${esc(n.id)}">${S.cites.includes(n.id)?'◆ ':''}${esc(n.title)}<span>${(n.sim*100|0)}%</span></li>`).join('')}</ul>
- <p class="note">${e.generator==='rule'?'離線模式：摘錄被引用筆記中命中段落的第一句（未使用 LLM）':'由 LLM 生成'}。百分比是重排模型的相關度，◆ 為被引用。</p>
+ <p class="note">${e.generator==='rule'?'離線模式：摘錄被引用筆記中命中段落的第一句（未使用 LLM）':'由 LLM 生成'}。百分比是重排模型的相關度，◆ 為被引用；點一則可看命中的段落。</p>
  <div class="row"><button type="button" data-act="replay">從頭重播</button><button type="button" data-act="reset">回到星雲</button></div>`);
 }
 function reset(keepUrl){R=null;S=null;playerUI();notes.forEach(n=>n.sa=1);Object.assign(camT,center());zoomT=1;closeSheet();if(!keepUrl&&location.search)history.replaceState(null,'',location.pathname)}
@@ -549,27 +554,37 @@ function sheet(html){sh.innerHTML=html;sh.scrollTop=0;$('side').scrollTop=0;sh.c
 function closeSheet(){sh.classList.remove('on');sel=null;sideUI()}
 function sideUI(){document.body.classList.toggle('busy',sh.classList.contains('on')||!!R)}
 let fromList=false;
-function detail(n,viaList){
- sel=n;fromList=!!viaList;const nb=near(n,4);
+// via：'list' 從筆記清單、'ans' 從搜尋結果點進來，各自顯示返回按鈕
+function detail(n,via){
+ sel=n;fromList=via==='list';const nb=near(n,4);
  sheet(`<button class="x" type="button" data-act="close" aria-label="關閉">×</button>
- ${fromList?'<div class="row sec" style="margin:0 0 6px"><button type="button" data-act="list">← 所有筆記</button></div>':''}
+ ${via?`<div class="row sec" style="margin:0 0 6px"><button type="button" data-act="${via}">← ${via==='list'?'所有筆記':'搜尋結果'}</button></div>`:''}
  <h2>${esc(n.title)}</h2>
  <span class="tag">${esc(n.T.theme.n)}</span><span class="tag">${esc(n.T.name)}</span>
  <p id="dtx" class="note">載入內文…</p>
  <p class="note">版面座標 (${n.b.x|0}, ${n.b.y|0}, ${n.b.z|0})</p>
  <div class="nb">版面上最近的鄰居<ul>${nb.map(m=>`<li>${esc(m.title)}</li>`).join('')}</ul></div>
  <div class="row"><button type="button" data-act="expand">展開這個星團</button><button type="button" data-act="edit">修改</button><button type="button" class="del" data-act="del">刪除</button></div>`);
- api(`api/docs/${encodeURIComponent(n.id)}`).then(d=>{const el=$('dtx');if(sel===n&&el){el.className='';el.textContent=d.text||'（沒有內文）'}}).catch(()=>{const el=$('dtx');if(el)el.textContent='讀不到內文'});
+ api(`api/docs/${encodeURIComponent(n.id)}`).then(d=>{const el=$('dtx');if(sel===n&&el){el.className='';showChunks(el,d,n)}}).catch(()=>{const el=$('dtx');if(el)el.textContent='讀不到內文'});
+}
+// 內文依切塊分段顯示：每段標「第 i／N 段」與所在標題；最近一次搜尋命中的那段加亮並捲到
+function showChunks(el,d,n){
+ const C=d.chunks||[];if(!C.length){el.textContent=d.text||'（沒有內文）';return}
+ const hit=S&&S.top.includes(n)?n.hitChunk:null;
+ el.innerHTML=`<p class="note">共 ${C.length} 段（每段約 300 字，搜尋時逐段比對）${hit?'，亮起的是這次搜尋命中的段落':''}</p>`+
+  C.map((c,i)=>`<div class="ck${c.id===hit?' hit':''}"><b>第 ${i+1}／${C.length} 段${c.section?'・'+esc(c.section):''}</b>${esc(c.text.trim())}</div>`).join('');
+ const h=el.querySelector('.ck.hit');if(h)h.scrollIntoView({block:'start'});
 }
 const refN=e=>{const li=e.target.closest('.ref li,.lst button');return li&&byId.get(li.dataset.id)};
 sh.addEventListener('mouseover',e=>{const n=refN(e);if(n){hov=n;hovRef=true}});
 sh.addEventListener('mouseout',e=>{if(refN(e)){hov=null;hovRef=false}});
 sh.addEventListener('click',e=>{
- const ln=e.target.closest('.lst button');if(ln){const n=byId.get(ln.dataset.id);if(n){hov=null;hovRef=false;Object.assign(camT,n.b);zoomT=Math.max(zoomT,1.6);ring(n.p,n.T.theme.col,50,800);detail(n,true)}return}
- const rn=refN(e);if(rn){Object.assign(camT,rn.b);zoomT=Math.max(zoomT,1.8);ring(rn.p,ACC(),50,800);return}
+ const ln=e.target.closest('.lst button');if(ln){const n=byId.get(ln.dataset.id);if(n){hov=null;hovRef=false;Object.assign(camT,n.b);zoomT=Math.max(zoomT,1.6);ring(n.p,n.T.theme.col,50,800);detail(n,'list')}return}
+ const rn=refN(e);if(rn){Object.assign(camT,rn.b);zoomT=Math.max(zoomT,1.8);ring(rn.p,ACC(),50,800);hov=null;hovRef=false;detail(rn,'ans');return}
  const act=e.target.closest('[data-act]')?.dataset.act;if(!act)return;
  if(act==='close')closeSheet();
  if(act==='reset')reset();
+ if(act==='ans'&&S&&S.ansEv){sel=null;answer(S.ansEv)}
  if(act==='replay'&&R){seek(0);R.playing=true;playerUI()}
  if(act==='expand'&&sel)expand(sel.T);
  noteAct(act,e.target.closest('[data-act]'));
@@ -592,7 +607,7 @@ function noteAct(act,btn){
  else if(act==='import')$('file').click();
  else if(act==='rebuild')rebuild(btn);
  else if(act==='edit'&&sel)editForm(sel);
- else if(act==='view'&&sel)detail(sel,fromList);
+ else if(act==='view'&&sel)detail(sel,fromList?'list':null);
  else if(act==='del'&&sel){btn.textContent='確定刪除？';btn.dataset.act='delok'}
  else if(act==='delok'&&sel)removeNote(sel,btn);
  else if(act==='create'||act==='save')submit(act);

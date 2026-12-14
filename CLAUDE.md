@@ -20,7 +20,7 @@ umap-learn + scikit-learn HDBSCAN、FastAPI + WebSocket、Claude API（選用，
   - level 1＝概念星團（id `c*`，parent 指向領域）、level 2＝領域（id `g*`，parent null）
   - axis：概念星團的主軸兩端標籤 [左, 右]（成員在嵌入空間第一主成分的兩端筆記）；point.ax 是該點在主軸上的位置 0–1，供「展開星團」排列
 - POST /api/search {q, mode:"direct"|"agent"} → {trace_id}；M2 先同步跑完，事件存 data/traces/<id>.jsonl，前端以 GET /api/traces/<id> 取回重播（M3 改經 WS /ws 即時推送）
-- GET /api/traces → 最近的搜尋 [{trace_id,q,mode,mtime}]；GET /api/docs/<id> → {id,title,topic,theme,text}
+- GET /api/traces → 最近的搜尋 [{trace_id,q,mode,mtime}]；GET /api/docs/<id> → {id,title,topic,theme,text,chunks:[{id,section,text}]}（chunks 依序，串起來等於 text）
 - 寫入（M4）：
   - GET /api/docs → 筆記清單 [{id,title,cluster,chars,chunks}]
   - POST /api/docs {title(1–200), text(≤100000), topic?, theme?} → doc.upserted 事件；id 由伺服器配（n### 接續編號）
