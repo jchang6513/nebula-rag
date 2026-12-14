@@ -6,7 +6,7 @@ export
 .PHONY: setup ingest layout dev uninstall
 
 setup:
-	@if command -v uv >/dev/null 2>&1; then uv venv $(VENV) && uv pip install -p $(PY) -r requirements.txt; \
+	@if command -v uv >/dev/null 2>&1; then uv venv -p 3.12 $(VENV) && uv pip install -p $(PY) -r requirements.txt; \
 	else python3 -m venv $(VENV) && $(PY) -m pip install -U pip && $(PY) -m pip install -r requirements.txt; fi
 	@test -f .env || cp .env.example .env
 	@mkdir -p data .cache
