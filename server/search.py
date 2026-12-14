@@ -19,7 +19,7 @@ import numpy as np
 from . import config, models, store
 
 N_CAND, N_TOP = 20, 5
-CITE_MIN = 0.2  # 重排分數達此門檻才算被引用
+CITE_MIN, CITE_REL = 0.2, 0.4  # 被引用：重排分數 ≥0.2 且 ≥ 第一名的 40%
 _lock = threading.Lock()  # 模型與 Qdrant 本機模式都不保證執行緒安全
 
 
@@ -72,7 +72,8 @@ def _hops(ix: Index, qv: np.ndarray) -> list[dict]:
 
 def _answer(ix: Index, top: list[dict]) -> dict:
     """離線回答：摘錄被引用筆記的第一句（M5 有 API 金鑰時改由 LLM 生成）。"""
-    cites = [t["id"] for t in top if t["score"] >= CITE_MIN] or [top[0]["id"]]
+    floor = max(CITE_MIN, top[0]["score"] * CITE_REL)
+    cites = [t["id"] for t in top if t["score"] >= floor] or [top[0]["id"]]
     parts = []
     for nid in cites[:3]:
         d = ix.doc(nid)

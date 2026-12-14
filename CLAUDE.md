@@ -28,7 +28,7 @@ umap-learn + scikit-learn HDBSCAN、FastAPI + WebSocket、Claude API（選用，
   - index.hop {from,to,layer,sim,simulated:true}：Qdrant 不公開 HNSW 走訪路徑，以真實相似度在分層近鄰圖上貪婪走訪示意
   - retrieve.candidates {items:[{id,score,chunk_id}]}：切塊檢索後依筆記取最高分，前 20
   - rerank.done {items:[{id,score}],model}：交叉編碼器分數 0–1，前 5
-  - answer.cited {text,cites:[id],generator:"rule"|"llm"}：重排分數 ≥0.2 才算引用
+  - answer.cited {text,cites:[id],generator:"rule"|"llm"}：重排分數 ≥0.2 且 ≥ 第一名 40% 才算引用
   - trace.end {ms}
   - 寫入（M4）：doc.upserted、doc.deleted、layout.rebuilt
 
