@@ -2,7 +2,7 @@
 
 事件（皆含 trace_id、seq、t_ms）：
   trace.start        {q, mode, n_points}
-  query.embedded     {xyz, dim, model}               查詢向量用 UMAP transform() 放進同一個 3D 空間
+  query.embedded     {xyz, dim, model, expanded}     查詢向量用 UMAP transform() 放進同一個 3D 空間；expanded＝依譯名表補上的原文詞
   index.hop          {from, to, layer, sim, simulated:true}  HNSW 導航示意（Qdrant 不公開走訪路徑）
   retrieve.candidates{items:[{id, score, chunk_id}]} 向量檢索取回的候選筆記
   rerank.done        {items:[{id, score, chunk_id}], model}    交叉編碼器重排後的前 K 則
@@ -148,6 +148,32 @@ def _answer(ix: Index, top: list[dict]) -> dict:
     return {"text": "從你的筆記來看，" + "".join(parts), "cites": [t["id"] for t in cites], "generator": "rule"}
 
 
+def _glossary() -> dict[str, str]:
+    """譯名表（中文 → 原文），來自資料檔；檔案改了就重讀。"""
+    try:
+        mt = config.GLOSSARY_PATH.stat().st_mtime
+    except OSError:
+        return {}
+    if _gl.get("mt") != mt:
+        _gl.update(mt=mt, map=json.loads(config.GLOSSARY_PATH.read_text(encoding="utf-8")))
+    return _gl["map"]
+
+
+_gl: dict = {}
+
+
+def expand(q: str) -> list[str]:
+    """問題裡的中文譯名換成原文補在後面：多語模型認得「Dumbledore」，不一定認得台灣譯名「鄧不利多」。
+    長的詞先比對，避免「死神的聖物」裡又比對到別的短詞。"""
+    out, rest = [], q
+    for zh, en in sorted(_glossary().items(), key=lambda kv: -len(kv[0])):
+        if zh in rest:
+            rest = rest.replace(zh, " ")
+            if en not in out:
+                out.append(en)
+    return out
+
+
 def run(ix: Index, q: str, mode: str = "direct") -> tuple[str, list[dict]]:
     tid = uuid.uuid4().hex[:12]
     t0 = time.perf_counter()
@@ -159,8 +185,10 @@ def run(ix: Index, q: str, mode: str = "direct") -> tuple[str, list[dict]]:
 
     with _lock:
         emit("trace.start", q=q, mode=mode, n_points=len(ix.ids))
-        qv = models.embed_query(q)
-        emit("query.embedded", xyz=ix.to_xyz(qv), dim=int(qv.shape[0]), model=config.EMBED_MODEL)
+        terms = expand(q)
+        qx = f"{q}（{', '.join(terms)}）" if terms else q
+        qv = models.embed_query(qx)
+        emit("query.embedded", xyz=ix.to_xyz(qv), dim=int(qv.shape[0]), model=config.EMBED_MODEL, expanded=terms)
         for h in _hops(ix, qv):
             emit("index.hop", simulated=True, **h)
         # 取回：切塊層級檢索，再依筆記取最高分
@@ -173,7 +201,7 @@ def run(ix: Index, q: str, mode: str = "direct") -> tuple[str, list[dict]]:
         emit("retrieve.candidates", items=cand)
         # 重排：交叉編碼器逐一比對查詢與候選內文
         texts = [f"{ix.docs[c['id']]['title']}\n{ix.docs[c['id']]['chunks'][c['chunk_id']]}" for c in cand]
-        scores = models.rerank(q, texts)
+        scores = models.rerank(qx, texts)
         ranked = sorted(({"id": c["id"], "score": round(s, 4), "chunk_id": c["chunk_id"]} for c, s in zip(cand, scores)),
                         key=lambda r: -r["score"])
         top = ranked[:N_TOP]

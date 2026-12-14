@@ -1,5 +1,7 @@
 """全部向量 → UMAP 3D ＋ HDBSCAN 兩層星團 → data/layout/layout.json 與 UMAP 模型。用法：python -m server.layout"""
 import json
+import math
+import re
 import time
 from collections import Counter
 
@@ -36,6 +38,25 @@ def _name(members: list[dict], key: str, fallback: str, mix: bool = False) -> st
         if mix and len(top) > 1:
             return f"{top[0][0]}／{top[1][0]}"
     return fallback
+
+
+def _keywords(groups: list[str], k: int = 2) -> list[str]:
+    """每群內文的代表詞（c-TF-IDF）：只看專有名詞——大寫開頭、且全文中幾乎不以小寫出現的字，
+    排除 The、But 這類句首字；在每一群都常見的（Harry、Ron）idf 趨近 0，自然排到後面。
+    沒有英文專有名詞（中文筆記）就回傳空字串，由呼叫端退回其他命名方式。"""
+    word = re.compile(r"\b[A-Z][a-z]{2,}(?:['’-][A-Za-z]+)?\b")
+    allt = "\n".join(groups)
+    caps = Counter(word.findall(allt))
+    lower = Counter(re.findall(r"\b[a-z][a-z'’-]{2,}\b", allt))
+    proper = {w for w, c in caps.items() if c >= 5 and c >= 9 * lower[w.lower()] and not w.endswith(("'s", "’s"))}
+    tfs = [Counter(w for w in word.findall(g) if w in proper) for g in groups]
+    df = Counter(w for tf in tfs for w in tf)
+    out = []
+    for tf in tfs:
+        tot = sum(tf.values()) or 1
+        sc = {w: c / tot * math.log(len(groups) / df[w]) for w, c in tf.items()}
+        out.append("・".join(sorted((w for w in sc if sc[w] > 0), key=sc.get, reverse=True)[:k]))
+    return out
 
 
 def _align(ids: list[str], xyz: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -84,6 +105,15 @@ def build():
                                              linkage="average").fit_predict(FC)
         coarse = _assign_noise(coarse, FC)
 
+    # 沒有 topic 中繼資料時，概念星團用內文的代表專有名詞命名
+    kw = [""] * kf
+    if not any(m.get("topic") for m in notes):
+        text = {}
+        for ch in store.all_chunks(with_vectors=False):
+            text.setdefault(ch["note_id"], []).append(ch["text"])
+        kw = _keywords(["\n".join(t for i in np.where(fine == f)[0] for t in text.get(notes[i]["note_id"], []))
+                        for f in range(kf)])
+
     clusters = []
     for g in range(coarse.max() + 1):
         idx = np.where(np.isin(fine, np.where(coarse == g)[0]))[0]
@@ -103,7 +133,7 @@ def build():
         p = V @ np.linalg.svd(V, full_matrices=False)[2][0] if len(idx) > 1 else np.zeros(1)
         span = p.max() - p.min()
         ax[idx] = (p - p.min()) / span if span > 0 else 0.5
-        clusters.append({"id": f"c{f}", "level": 1, "name": _name(mem, "topic", central), "parent": f"g{coarse[f]}", "central": central,
+        clusters.append({"id": f"c{f}", "level": 1, "name": _name(mem, "topic", kw[f] or central), "parent": f"g{coarse[f]}", "central": central,
                          "centroid": cen.round(2).tolist(),
                          "axis": [mem[int(np.argmin(p))]["title"], mem[int(np.argmax(p))]["title"]] if len(idx) > 1 else None,
                          "size": len(idx)})

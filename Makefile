@@ -3,7 +3,7 @@ PY := $(VENV)/bin/python
 -include .env
 export
 
-.PHONY: setup ingest layout dev uninstall
+.PHONY: setup books ingest layout dev uninstall
 
 setup:
 	@if command -v uv >/dev/null 2>&1; then uv venv -p 3.12 $(VENV) && uv pip install -p $(PY) -r requirements.txt; \
@@ -11,8 +11,13 @@ setup:
 	@test -f .env || cp .env.example .env
 	@mkdir -p data .cache
 
-ingest:
-	$(PY) -m server.ingest samples/notes.json
+NOTES ?= samples/notes.json
+
+ingest:  # 例如 make ingest NOTES=data/books.json
+	$(PY) -m server.ingest $(NOTES)
+
+books:  # 書籍 txt → data/books.json（一章一則），例如 make books TXT=~/Downloads/書.txt
+	$(PY) -m server.books "$(TXT)" data/books.json
 
 layout:
 	$(PY) -m server.layout

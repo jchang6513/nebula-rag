@@ -11,12 +11,13 @@ https://claude.ai/artifact/MCWVTfJ8BqAvhAN1ecbXNZ （可匯出成 Markdown，覆
 - 注意：sentence-transformers 會裝 PyTorch，.venv 可能數 GB，屬正常。
 
 ## 技術選擇
-Qdrant 本機嵌入模式（QdrantClient(path=QDRANT_PATH)）、bge-small-zh-v1.5 嵌入、bge-reranker-base 重排、
+Qdrant 本機嵌入模式（QdrantClient(path=QDRANT_PATH)）、bge-m3 嵌入（多語，1024 維；中文問題能找到英文內容）、bge-reranker-base 重排（中英雙語）、
 umap-learn + scikit-learn HDBSCAN、FastAPI + WebSocket、Claude API（選用，金鑰在 .env）。
 前端先沿用 prototype/ 的無建置純 JS（canvas 2D）；超過約 3,000 點再換 Three.js。
 
 ## 契約（先改契約再改程式）
-- GET /api/layout → {version, points:[{id,title,xyz,cluster,ax}], clusters:[{id,level,name,parent,centroid,axis,size}]}
+- GET /api/layout → {version, points:[{id,title,xyz,cluster,ax}], clusters:[{id,level,name,parent,centroid,axis,size}], samples:[q]}
+  - samples：搜尋框下的範例問題，來自資料檔（見下方「資料檔格式」）；沒有就由前端用預設
   - level 1＝概念星團（id `c*`，parent 指向領域）、level 2＝領域（id `g*`，parent null）
   - axis：概念星團的主軸兩端標籤 [左, 右]（成員在嵌入空間第一主成分的兩端筆記）；point.ax 是該點在主軸上的位置 0–1，供「展開星團」排列
 - POST /api/search {q, mode:"direct"|"agent"} → {trace_id}；M2 先同步跑完，事件存 data/traces/<id>.jsonl，前端以 GET /api/traces/<id> 取回重播（M3 改經 WS /ws 即時推送）
@@ -34,7 +35,7 @@ umap-learn + scikit-learn HDBSCAN、FastAPI + WebSocket、Claude API（選用，
 - 事件（皆含 trace_id、seq、t_ms、type）：
   - trace.start {q,mode,n_points}
   - llm.rewrite（M5）
-  - query.embedded {xyz,dim,model}：xyz 由存下的 UMAP transform() 算出
+  - query.embedded {xyz,dim,model,expanded:[原文詞]}：xyz 由存下的 UMAP transform() 算出；expanded＝依譯名表補在問題後面的原文詞（嵌入與重排都用補過的問題）
   - index.hop {from,to,layer,sim,simulated:true}：Qdrant 不公開 HNSW 走訪路徑，以真實相似度在分層近鄰圖上貪婪走訪示意
   - retrieve.candidates {items:[{id,score,chunk_id}]}：切塊檢索後依筆記取最高分，前 20
   - rerank.done {items:[{id,score,chunk_id}],model}：交叉編碼器分數 0–1，前 5；chunk_id 是該筆記被比對的切塊
@@ -44,6 +45,12 @@ umap-learn + scikit-learn HDBSCAN、FastAPI + WebSocket、Claude API（選用，
     - doc.upserted {id,title,xyz,cluster,ax,prev_cluster|null,chunks,neighbors:[id]}
     - doc.deleted {id,cluster}
     - layout.rebuilt {version,n_points,n_clusters}
+
+## 資料檔格式（make ingest 讀的 JSON）
+- 筆記陣列 [{id,title,topic?,theme?,text}]，或 {notes:[…], samples:[範例問題], glossary:{中文譯名:原文}}；samples、glossary 存到 data/samples.json、data/glossary.json
+- 譯名表的用途：多語模型認得 Dumbledore，不一定認得台灣譯名「鄧不利多」；問題裡出現譯名就把原文補在後面（長詞優先比對）
+- theme＝領域層的命名依據（例如書名）；topic＝概念星團的命名依據。沒有 topic 時，概念星團用 c-TF-IDF 從切塊內文抓兩個最具代表性的專有名詞命名（例如「Dobby・Lockhart」），再沒有就用最靠近中心的筆記標題
+- 書籍 txt → 資料檔：python -m server.books <txt> data/books.json（一章一則筆記；書的全文只放 data/，不進 git）
 
 ## 原則
 - 視覺化是事件重播：每一格只用當下已知的資訊；候選出現前不得暗示答案。示意步驟標 simulated。
@@ -60,8 +67,9 @@ make dev       # http://127.0.0.1:8000
 ```
 - Qdrant 本機模式一個資料夾只能被一個程序開啟：跑 ingest／layout 前先停掉 make dev。
 - 網址加 `?t=<trace_id>` 可重播存下的搜尋；重播時空白鍵播放／暫停，左右鍵逐步。
-- 範例資料 bge-small 的近鄰只有約三成同主題（bge-base 約四成），分群不會和人工標的 topic 完全一致，這是嵌入本身的特性，不要硬調。
-- 切塊（server/ingest.py chunks）：依序在 Markdown 標題、空行、換行、句末標點、逗號切開，再合併到約 300 字；標題處一定開新塊；仍過長就硬切。切塊串起來等於原文。嵌入時在內文前加上「筆記標題＋所在的標題路徑」（payload.section）。
+- 嵌入模型有 GPU（Apple MPS）就用，否則用 CPU；bge-m3 處理哈利波特七集（約 6,400 段）在 M4 的 GPU 上約 9 分鐘、CPU 約 26 分鐘。查詢不加指令前綴（只有 bge-zh 系列需要）。
+- 舊紀錄：範例資料 bge-small 的近鄰只有約三成同主題（bge-base 約四成），分群不會和人工標的 topic 完全一致，這是嵌入本身的特性，不要硬調。
+- 切塊（server/ingest.py chunks）：依序在 Markdown 標題、空行、換行、句末標點（含英文 . ! ?）、逗號切開，再合併到約 300 字（以中文為主）或 1000 字元（以拉丁字母為主，約 200 個英文字）；標題處一定開新塊；仍過長就硬切。切塊串起來等於原文。嵌入時在內文前加上「筆記標題＋所在的標題路徑」（payload.section）。
 - 網頁上的新增／修改／刪除直接寫進 Qdrant 與 layout.json，不需停機。**`make ingest` 會整批重建、覆蓋網頁上的變動**，要保留就先從清單頁「匯出 JSON」（/api/export），再 `python -m server.ingest <匯出檔>`。
 - 筆記編號不重用：刪掉的編號記在 data/writes.jsonl，舊的搜尋紀錄才不會指到別則筆記。
 - 重建版面（網頁按鈕或 make layout）會把新版面旋轉、平移對齊上一版：只多一則筆記時星的位移中位數約 40（半徑 300），沒變動時完全不動。星團與領域的分法仍可能改變——範例只有幾十則，分群本來就敏感。

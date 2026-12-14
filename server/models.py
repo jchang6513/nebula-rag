@@ -6,20 +6,28 @@ import numpy as np
 from . import config
 
 
+def _device() -> str:
+    """有 Apple GPU（MPS）就用：bge-m3 嵌入整套書快將近三倍。"""
+    import torch
+    return "mps" if torch.backends.mps.is_available() else "cpu"
+
+
 @lru_cache(maxsize=1)
 def embedder():
     from sentence_transformers import SentenceTransformer
-    return SentenceTransformer(config.EMBED_MODEL, device="cpu")
+    m = SentenceTransformer(config.EMBED_MODEL, device=_device())
+    m.max_seq_length = min(m.max_seq_length, config.MAX_TOKENS)
+    return m
 
 
 @lru_cache(maxsize=1)
 def reranker():
     from sentence_transformers import CrossEncoder
-    return CrossEncoder(config.RERANK_MODEL, device="cpu")
+    return CrossEncoder(config.RERANK_MODEL, device=_device(), max_length=config.MAX_TOKENS)
 
 
 def embed_docs(texts: list[str]) -> np.ndarray:
-    return embedder().encode(texts, normalize_embeddings=True, batch_size=32)
+    return embedder().encode(texts, normalize_embeddings=True, batch_size=16, show_progress_bar=len(texts) > 200)
 
 
 def embed_query(q: str) -> np.ndarray:

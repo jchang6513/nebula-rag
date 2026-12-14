@@ -13,7 +13,10 @@ from . import config, models, store
 
 
 # 由粗到細的切點：Markdown 標題前、空行後、換行後、句末標點後、逗號後。全是零寬切點，切完串起來等於原文
-_SPLITS = [r"(?=\n#{1,6} )", r"(?<=\n\n)", r"(?<=\n)", r"(?<=[。！？!?；;])", r"(?<=[，,、])"]
+_SPLITS = [r"(?=\n#{1,6} )", r"(?<=\n\n)", r"(?<=\n)",
+           # 句末：中文標點直接切；英文 . ! ? （可帶右引號）後面接空白才切，避免切開 3.14 或網址
+           r"(?<=[。！？；;])|(?<=[.!?])(?=\s)|(?<=[.!?][\"'”’])(?=\s)",
+           r"(?<=[，,、])|(?<=[,:])(?=\s)"]
 _HEAD = re.compile(r"^\s*(#{1,6}) +(.+)", re.M)
 
 
@@ -29,8 +32,17 @@ def _pieces(text: str, size: int, level: int = 0) -> list[str]:
     return [q for p in parts for q in _pieces(p, size, level + 1)]
 
 
-def chunks(text: str, size=config.CHUNK_CHARS) -> list[str]:
+def chunk_size(text: str) -> int:
+    """以拉丁字母為主的文字一個字元的資訊量少很多：300 字中文≈1000 字元英文（約 200 個英文字）。"""
+    sample = text[:5000]
+    cjk = len(re.findall(r"[\u3400-\u9fff]", sample))
+    latin = len(re.findall(r"[A-Za-z]", sample))
+    return config.CHUNK_CHARS_LATIN if latin > 3 * cjk else config.CHUNK_CHARS
+
+
+def chunks(text: str, size: int | None = None) -> list[str]:
     """片段依序合併到約 size 字一塊；遇到 Markdown 標題一定開新塊，讓每塊盡量是同一節。"""
+    size = size or chunk_size(text)
     out, cur = [], ""
     for p in _pieces(text, size):
         if not p.strip():  # 純空白（空行）併進目前這塊，不單獨成塊
@@ -86,7 +98,16 @@ def points(rows: list[dict], vecs) -> list[qm.PointStruct]:
 
 
 def main(path: str):
-    notes = json.load(open(path, encoding="utf-8"))
+    data = json.load(open(path, encoding="utf-8"))
+    notes = data["notes"] if isinstance(data, dict) else data
+    # 範例問題與譯名表跟著資料檔走：換資料時一起換掉，沒有就刪除
+    for key, path in (("samples", config.SAMPLES_PATH), ("glossary", config.GLOSSARY_PATH)):
+        val = data.get(key) if isinstance(data, dict) else None
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if val:
+            path.write_text(json.dumps(val, ensure_ascii=False), encoding="utf-8")
+        else:
+            path.unlink(missing_ok=True)
     rows = [r for n in notes for r in note_rows(n)]
     print(f"{len(notes)} 則筆記 → {len(rows)} 個切塊，嵌入中（第一次會下載模型）…")
     vecs = embed_rows(rows)

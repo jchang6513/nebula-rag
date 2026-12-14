@@ -454,7 +454,7 @@ function applyEv(e,anim){
   S={q:e.q,qp:null,from:V(cam.x,cam.y-90,cam.z),t0:0,stage:0,hops:[],head:null,cand:new Set(),top:[],ans:null,wave:null,cites:[]};
   notes.forEach(n=>{n.sa=1;n.hit=0;n.sim=0});Object.assign(camT,center());zoomT=1;break;
  case 'query.embedded':
-  S.qp=V(...e.xyz);S.t0=anim?now:-1e9;break;
+  S.qp=V(...e.xyz);S.t0=anim?now:-1e9;S.exp=e.expanded||[];break;
  case 'index.hop':{
   S.stage=1;const to=byId.get(e.to),fr=byId.get(e.from);
   if(!S.hops.length&&fr)S.hops.push({n:fr,l:e.layer});
@@ -523,6 +523,7 @@ function answer(e){
  S.ansEv=e;
  sheet(`<button class="x" type="button" data-act="close" aria-label="關閉">×</button>
  <h2>${esc(S.q)}</h2>
+ ${S.exp&&S.exp.length?`<p class="note">依譯名表補上原文：${S.exp.map(esc).join('、')}</p>`:''}
  <p>${esc(e.text)}</p>
  <ul class="ref">${S.top.map(n=>`<li data-id="${esc(n.id)}">${S.cites.includes(n.id)?'◆ ':''}${esc(n.title)}<span>${(n.sim*100|0)}%</span></li>`).join('')}</ul>
  <p class="note">${e.generator==='rule'?'離線模式：摘錄被引用筆記中命中段落的第一句（未使用 LLM）':'由 LLM 生成'}。百分比是重排模型的相關度，◆ 為被引用；點一則可看命中的段落。</p>
@@ -735,7 +736,8 @@ $('stp').addEventListener('click',e=>{const b=e.target.closest('[data-a]');if(!b
 $('stp').addEventListener('change',e=>{const k=e.target.dataset.k;if(!k)return;ST[k]=e.target.checked?1:0;try{localStorage.setItem('nebula-style',JSON.stringify(ST))}catch(_){}});
 $('stb').onclick=()=>{const on=$('stp').classList.toggle('on');$('stb').setAttribute('aria-expanded',on)};
 // input
-$('chips').innerHTML=SAMPLES.map(s=>`<button type="button">${s}</button>`).join('');
+function chips(L){$('chips').innerHTML=L.map(s=>`<button type="button">${s}</button>`).join('')}
+chips(LAY.samples?.length?LAY.samples:SAMPLES);
 $('chips').onclick=e=>{const b=e.target.closest('button');if(b){$('q').value=b.textContent;search(b.textContent)}};
 $('sf').onsubmit=e=>{e.preventDefault();$('q').blur();search($('q').value)};
 const P=new Map();let drag=false,start=null,pinch=0;

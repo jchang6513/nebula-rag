@@ -2,6 +2,7 @@
 
 WebSocket /ws 屬於 M3；M2 由前端以 GET /api/traces/<id> 取回事件後重播。
 """
+import json
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, Request
@@ -48,7 +49,11 @@ class SearchReq(BaseModel):
 
 @app.get("/api/layout")
 def get_layout():
-    return STATE["ix"].layout
+    try:
+        samples = json.loads(config.SAMPLES_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        samples = []
+    return {**STATE["ix"].layout, "samples": samples}
 
 
 @app.post("/api/search")
