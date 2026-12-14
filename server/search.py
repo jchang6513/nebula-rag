@@ -1,0 +1,138 @@
+"""一次搜尋＝一串事件。每一步都記下當下已知的資訊，存成 data/traces/<id>.jsonl 供前端重播。
+
+事件（皆含 trace_id、seq、t_ms）：
+  trace.start        {q, mode, n_points}
+  query.embedded     {xyz, dim, model}               查詢向量用 UMAP transform() 放進同一個 3D 空間
+  index.hop          {from, to, layer, sim, simulated:true}  HNSW 導航示意（Qdrant 不公開走訪路徑）
+  retrieve.candidates{items:[{id, score, chunk_id}]} 向量檢索取回的候選筆記
+  rerank.done        {items:[{id, score}], model}    交叉編碼器重排後的前 K 則
+  answer.cited       {text, cites:[id], generator}   回答與被引用的筆記
+  trace.end          {ms}
+"""
+import json
+import threading
+import time
+import uuid
+
+import numpy as np
+
+from . import config, models, store
+
+N_CAND, N_TOP = 20, 5
+CITE_MIN = 0.2  # 重排分數達此門檻才算被引用
+_lock = threading.Lock()  # 模型與 Qdrant 本機模式都不保證執行緒安全
+
+
+class Index:
+    """伺服器啟動時載入：版面、UMAP 模型、每則筆記的向量與內文。"""
+
+    def __init__(self):
+        import joblib
+        self.layout = json.loads((config.LAYOUT_DIR / "layout.json").read_text(encoding="utf-8"))
+        u = joblib.load(config.LAYOUT_DIR / "umap.joblib")
+        self.umap, self.center, self.scale = u["umap"], u["center"], u["scale"]
+        notes, self.M = store.note_vectors()
+        self.ids = [n["note_id"] for n in notes]
+        self.row = {i: k for k, i in enumerate(self.ids)}
+        self.xyz = {p["id"]: np.array(p["xyz"]) for p in self.layout["points"]}
+        self.docs = {}
+        for ch in sorted(store.all_chunks(with_vectors=False), key=lambda c: c["chunk_id"]):
+            d = self.docs.setdefault(ch["note_id"], {k: ch[k] for k in ("title", "topic", "theme")} | {"chunks": {}})
+            d["chunks"][ch["chunk_id"]] = ch["text"]
+
+    def to_xyz(self, v: np.ndarray) -> list[float]:
+        y = self.umap.transform(v[None, :])[0]
+        return np.round((y - self.center) * self.scale, 2).astype(float).tolist()
+
+    def doc(self, nid: str) -> dict | None:
+        d = self.docs.get(nid)
+        return d and {"id": nid, "title": d["title"], "topic": d["topic"], "theme": d["theme"],
+                      "text": "".join(d["chunks"].values())}
+
+
+def _hops(ix: Index, qv: np.ndarray) -> list[dict]:
+    """示意 HNSW：上層稀疏、下層完整的近鄰圖上，貪婪地走向和查詢更相似的鄰居。"""
+    sims = ix.M @ qv
+    n = len(ix.ids)
+    layers = [list(range(0, n, 11)), list(range(0, n, 3)), list(range(n))]
+    cur, out = layers[0][0], []
+    for li, L in enumerate(layers):
+        for _ in range(6):
+            nb = sorted((j for j in L if j != cur), key=lambda j: -float(ix.M[j] @ ix.M[cur]))[:4]
+            better = [j for j in nb if sims[j] > sims[cur]]
+            if not better:
+                break
+            nxt = max(better, key=lambda j: sims[j])
+            out.append({"from": ix.ids[cur], "to": ix.ids[nxt], "layer": li, "sim": round(float(sims[nxt]), 4)})
+            cur = nxt
+    if not out:  # 入口就是最近點：至少留一筆，讓前端知道從哪裡開始
+        out.append({"from": ix.ids[cur], "to": ix.ids[cur], "layer": 2, "sim": round(float(sims[cur]), 4)})
+    return out
+
+
+def _answer(ix: Index, top: list[dict]) -> dict:
+    """離線回答：摘錄被引用筆記的第一句（M5 有 API 金鑰時改由 LLM 生成）。"""
+    cites = [t["id"] for t in top if t["score"] >= CITE_MIN] or [top[0]["id"]]
+    parts = []
+    for nid in cites[:3]:
+        d = ix.doc(nid)
+        first = d["text"].split("。")[0].strip()
+        parts.append(f"〈{d['title']}〉提到：{first}。")
+    return {"text": "從你的筆記來看，" + "".join(parts), "cites": cites, "generator": "rule"}
+
+
+def run(ix: Index, q: str, mode: str = "direct") -> tuple[str, list[dict]]:
+    tid = uuid.uuid4().hex[:12]
+    t0 = time.perf_counter()
+    events = []
+
+    def emit(type_: str, **data):
+        events.append({"trace_id": tid, "seq": len(events), "t_ms": round((time.perf_counter() - t0) * 1000, 1),
+                       "type": type_, **data})
+
+    with _lock:
+        emit("trace.start", q=q, mode=mode, n_points=len(ix.ids))
+        qv = models.embed_query(q)
+        emit("query.embedded", xyz=ix.to_xyz(qv), dim=int(qv.shape[0]), model=config.EMBED_MODEL)
+        for h in _hops(ix, qv):
+            emit("index.hop", simulated=True, **h)
+        # 取回：切塊層級檢索，再依筆記取最高分
+        best = {}
+        for payload, score in store.search(qv, N_CAND * 3):
+            nid = payload["note_id"]
+            if nid not in best or score > best[nid]["score"]:
+                best[nid] = {"id": nid, "score": round(score, 4), "chunk_id": payload["chunk_id"]}
+        cand = sorted(best.values(), key=lambda c: -c["score"])[:N_CAND]
+        emit("retrieve.candidates", items=cand)
+        # 重排：交叉編碼器逐一比對查詢與候選內文
+        texts = [f"{ix.docs[c['id']]['title']}\n{ix.docs[c['id']]['chunks'][c['chunk_id']]}" for c in cand]
+        scores = models.rerank(q, texts)
+        ranked = sorted(({"id": c["id"], "score": round(s, 4)} for c, s in zip(cand, scores)), key=lambda r: -r["score"])
+        top = ranked[:N_TOP]
+        emit("rerank.done", items=top, model=config.RERANK_MODEL)
+        emit("answer.cited", **_answer(ix, top))
+        emit("trace.end", ms=round((time.perf_counter() - t0) * 1000, 1))
+
+    config.TRACE_DIR.mkdir(parents=True, exist_ok=True)
+    with open(config.TRACE_DIR / f"{tid}.jsonl", "w", encoding="utf-8") as f:
+        for e in events:
+            f.write(json.dumps(e, ensure_ascii=False) + "\n")
+    return tid, events
+
+
+def load_trace(tid: str) -> list[dict] | None:
+    if not tid.isalnum():
+        return None
+    p = config.TRACE_DIR / f"{tid}.jsonl"
+    return [json.loads(l) for l in p.read_text(encoding="utf-8").splitlines()] if p.exists() else None
+
+
+def list_traces(limit: int = 30) -> list[dict]:
+    if not config.TRACE_DIR.exists():
+        return []
+    files = sorted(config.TRACE_DIR.glob("*.jsonl"), key=lambda p: -p.stat().st_mtime)[:limit]
+    out = []
+    for p in files:
+        first = json.loads(p.open(encoding="utf-8").readline())
+        out.append({"trace_id": p.stem, "q": first.get("q"), "mode": first.get("mode"), "mtime": int(p.stat().st_mtime)})
+    return out

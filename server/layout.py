@@ -1,0 +1,105 @@
+"""全部向量 → UMAP 3D ＋ HDBSCAN 兩層星團 → data/layout/layout.json 與 UMAP 模型。用法：python -m server.layout"""
+import json
+import time
+from collections import Counter
+
+import joblib
+import numpy as np
+from sklearn.cluster import HDBSCAN, AgglomerativeClustering
+
+from . import config, store
+
+RADIUS = 300  # 世界座標：95% 的星落在這個半徑內（前端原型的尺度）
+
+
+def _assign_noise(labels: np.ndarray, X: np.ndarray) -> np.ndarray:
+    """HDBSCAN 的雜訊點（-1）歸到最近的星團中心；全是雜訊時整批算一群。"""
+    labels = labels.copy()
+    ids = sorted(set(labels) - {-1})
+    if not ids:
+        return np.zeros(len(labels), dtype=int)
+    C = np.stack([X[labels == i].mean(0) for i in ids])
+    for j in np.where(labels == -1)[0]:
+        labels[j] = ids[int(np.argmin(np.linalg.norm(C - X[j], axis=1)))]
+    remap = {old: new for new, old in enumerate(sorted(set(labels)))}
+    return np.array([remap[l] for l in labels])
+
+
+def _name(members: list[dict], key: str, fallback: str) -> str:
+    """有 topic／theme 中繼資料且過半一致就用它；否則用最靠近中心那則的標題。"""
+    vals = [m.get(key) for m in members if m.get(key)]
+    if vals:
+        v, c = Counter(vals).most_common(1)[0]
+        if c * 2 >= len(members):
+            return v
+    return fallback
+
+
+def build():
+    notes, M = store.note_vectors()
+    n = len(notes)
+    if n < 5:
+        raise SystemExit("筆記太少（至少 5 則）")
+    print(f"{n} 則筆記，UMAP 3D 中…")
+    import umap  # 匯入很慢，放進函式裡
+    reducer = umap.UMAP(n_components=3, n_neighbors=min(8, n - 1), min_dist=0.1,
+                        metric="cosine", random_state=42)
+    Y = reducer.fit_transform(M)
+    center = Y.mean(0)
+    scale = RADIUS / np.percentile(np.linalg.norm(Y - center, axis=1), 95)
+    xyz = ((Y - center) * scale).astype(np.float64)
+
+    # 第一層（概念）：在 3D 版面上分群，讓看到的群聚和星團一致
+    fine = _assign_noise(HDBSCAN(min_cluster_size=3, min_samples=2).fit_predict(xyz), xyz)
+    kf = fine.max() + 1
+    # 第二層（領域）：用各概念星團在嵌入空間的中心再分群
+    FC = np.stack([M[fine == i].mean(0) for i in range(kf)])
+    coarse = np.zeros(kf, dtype=int)
+    if kf >= 4:
+        coarse = HDBSCAN(min_cluster_size=2, min_samples=1, metric="cosine").fit_predict(FC)
+        if not 2 <= len(set(coarse) - {-1}) <= kf // 2:  # 星團太少時 HDBSCAN 常分不開，退回階層式分群
+            coarse = AgglomerativeClustering(n_clusters=max(2, round(kf ** 0.5) + 1), metric="cosine",
+                                             linkage="average").fit_predict(FC)
+        coarse = _assign_noise(coarse, FC)
+
+    clusters = []
+    for g in range(coarse.max() + 1):
+        idx = np.where(np.isin(fine, np.where(coarse == g)[0]))[0]
+        mem = [notes[i] for i in idx]
+        cen = xyz[idx].mean(0)
+        central = mem[int(np.argmin(np.linalg.norm(xyz[idx] - cen, axis=1)))]["title"]
+        clusters.append({"id": f"g{g}", "level": 2, "name": _name(mem, "theme", central), "parent": None,
+                         "centroid": cen.round(2).tolist(), "axis": None, "size": len(idx)})
+    ax = np.zeros(n)
+    for f in range(kf):
+        idx = np.where(fine == f)[0]
+        mem = [notes[i] for i in idx]
+        cen = xyz[idx].mean(0)
+        central = mem[int(np.argmin(np.linalg.norm(xyz[idx] - cen, axis=1)))]["title"]
+        # 展開星團用的主軸：成員在嵌入空間的第一主成分，兩端標上最極端的筆記
+        V = M[idx] - M[idx].mean(0)
+        p = V @ np.linalg.svd(V, full_matrices=False)[2][0] if len(idx) > 1 else np.zeros(1)
+        span = p.max() - p.min()
+        ax[idx] = (p - p.min()) / span if span > 0 else 0.5
+        clusters.append({"id": f"c{f}", "level": 1, "name": _name(mem, "topic", central), "parent": f"g{coarse[f]}",
+                         "centroid": cen.round(2).tolist(),
+                         "axis": [mem[int(np.argmin(p))]["title"], mem[int(np.argmax(p))]["title"]] if len(idx) > 1 else None,
+                         "size": len(idx)})
+
+    out = {"version": int(time.time()),
+           "points": [{"id": m["note_id"], "title": m["title"], "xyz": xyz[i].round(2).tolist(),
+                       "cluster": f"c{fine[i]}", "ax": round(float(ax[i]), 3)} for i, m in enumerate(notes)],
+           "clusters": clusters}
+    config.LAYOUT_DIR.mkdir(parents=True, exist_ok=True)
+    (config.LAYOUT_DIR / "layout.json").write_text(json.dumps(out, ensure_ascii=False), encoding="utf-8")
+    # 存下 UMAP 模型與縮放參數：新點／查詢用 transform() 放進同一個空間
+    joblib.dump({"umap": reducer, "center": center, "scale": scale}, config.LAYOUT_DIR / "umap.joblib")
+    print(f"{kf} 個概念星團、{coarse.max() + 1} 個領域 → {config.LAYOUT_DIR / 'layout.json'}")
+    for c in clusters:
+        print(f"  {c['id']:>4} {c['name']}（{c['size']}）" + (f" ← {c['parent']}" if c["parent"] else ""))
+    return out
+
+
+if __name__ == "__main__":
+    build()
+    store.close()
