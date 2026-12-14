@@ -68,7 +68,7 @@ def build():
         mem = [notes[i] for i in idx]
         cen = xyz[idx].mean(0)
         central = mem[int(np.argmin(np.linalg.norm(xyz[idx] - cen, axis=1)))]["title"]
-        clusters.append({"id": f"g{g}", "level": 2, "name": _name(mem, "theme", central), "parent": None,
+        clusters.append({"id": f"g{g}", "level": 2, "name": _name(mem, "theme", central), "parent": None, "central": central,
                          "centroid": cen.round(2).tolist(), "axis": None, "size": len(idx)})
     ax = np.zeros(n)
     for f in range(kf):
@@ -81,10 +81,19 @@ def build():
         p = V @ np.linalg.svd(V, full_matrices=False)[2][0] if len(idx) > 1 else np.zeros(1)
         span = p.max() - p.min()
         ax[idx] = (p - p.min()) / span if span > 0 else 0.5
-        clusters.append({"id": f"c{f}", "level": 1, "name": _name(mem, "topic", central), "parent": f"g{coarse[f]}",
+        clusters.append({"id": f"c{f}", "level": 1, "name": _name(mem, "topic", central), "parent": f"g{coarse[f]}", "central": central,
                          "centroid": cen.round(2).tolist(),
                          "axis": [mem[int(np.argmin(p))]["title"], mem[int(np.argmax(p))]["title"]] if len(idx) > 1 else None,
                          "size": len(idx)})
+
+    # 同名星團（同層）加上中心筆記標題區分，例如「資訊視覺化・降維視覺化」
+    for lv in (1, 2):
+        names = Counter(c["name"] for c in clusters if c["level"] == lv)
+        for c in clusters:
+            if c["level"] == lv and names[c["name"]] > 1 and c.get("central") and c["central"] != c["name"]:
+                c["name"] = f"{c['name']}・{c['central']}"
+    for c in clusters:
+        c.pop("central", None)
 
     out = {"version": int(time.time()),
            "points": [{"id": m["note_id"], "title": m["title"], "xyz": xyz[i].round(2).tolist(),
