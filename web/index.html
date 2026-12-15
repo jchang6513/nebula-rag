@@ -217,6 +217,25 @@ body.playing #hint{display:none}
 #idle .rq{color:#c9d4e3}
 #idle .keys{font-size:13px;color:var(--mute);line-height:1.9}
 #idle kbd{font:500 12px "Space Grotesk",sans-serif;border:1px solid var(--line);border-radius:5px;padding:0 5px;color:var(--ink)}
+/* 桌面密度（2026-12-15）：左欄改成清單式——搜尋時收起範例問題、步驟不加框、播放器一列，答案不被擠到下面 */
+@media (min-width:1024px){
+ #side{width:320px;gap:10px;padding:16px 14px 14px}
+ header{left:320px}#exp{left:320px}#axL{left:332px}#hint{left:320px}#toast{left:calc(50% + 160px)}
+ .chips{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;mask-image:linear-gradient(90deg,#000 85%,transparent)}
+ .chips button{height:24px;font-size:11.5px;padding:0 8px}
+ body.playing .chips,body.busy .chips{display:none}
+ #player{background:none;border:0;border-radius:0;padding:0 0 8px;gap:3px;border-bottom:1px solid var(--line);flex-wrap:wrap}
+ #player input{flex:1 1 0;order:0;height:20px;min-width:0}
+ #player button{height:24px;min-width:22px;padding:0 4px;font-size:11px;border:0;background:rgba(255,255,255,.05);border-radius:6px}
+ #pinfo{flex:1 0 100%;font-size:11px}
+ #fun.on{display:flex;flex-direction:column;gap:0}
+ .st{border:0;background:none;border-radius:0;padding:2px 0 2px 8px;flex:none;border-left:2px solid var(--line);font-size:11.5px}
+ .st b{font-size:11.5px}
+ .st.now{border-left-color:var(--cy)}.st.done{border-left-color:rgba(143,211,255,.45)}
+ #sheet{background:none;border:0;border-top:1px solid var(--line);border-radius:0;padding:12px 0 0}
+ #sheet h2{font-size:15px}
+ #side .ref li{padding:3px 6px}
+}
 </style>
 <div id="toast" role="status"></div>
 <input type="file" id="file" accept=".md,.markdown,.txt,text/plain,text/markdown" multiple hidden>
