@@ -2,10 +2,13 @@
 
 WebSocket /ws 屬於 M3；M2 由前端以 GET /api/traces/<id> 取回事件後重播。
 """
+import asyncio
 import json
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, HTTPException, Request
+import anyio
+
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -99,24 +102,78 @@ def list_docs():
 
 
 @app.post("/api/docs")
-def create_doc(req: DocReq):
-    return write.upsert(STATE["ix"], None, req.title, req.text, req.topic, req.theme)
+def create_doc(req: DocReq, request: Request):
+    return _announce(write.upsert(STATE["ix"], None, req.title, req.text, req.topic, req.theme), request)
 
 
 @app.put("/api/docs/{nid}")
-def update_doc(nid: str, req: DocReq):
-    return write.upsert(STATE["ix"], nid, req.title, req.text, req.topic, req.theme)
+def update_doc(nid: str, req: DocReq, request: Request):
+    return _announce(write.upsert(STATE["ix"], nid, req.title, req.text, req.topic, req.theme), request)
 
 
 @app.delete("/api/docs/{nid}")
-def delete_doc(nid: str):
-    return write.delete(STATE["ix"], nid)
+def delete_doc(nid: str, request: Request):
+    return _announce(write.delete(STATE["ix"], nid), request)
 
 
 @app.post("/api/layout/rebuild")
-def rebuild_layout():
+def rebuild_layout(request: Request):
     STATE["ix"], ev = write.rebuild()
+    return _announce(ev, request)
+
+
+# ── M3：WebSocket。搜尋事件邊產生邊推送；寫入事件廣播給所有分頁 ──
+CLIENTS: set[WebSocket] = set()
+
+
+async def _broadcast(ev: dict):
+    for ws in list(CLIENTS):
+        try:
+            await ws.send_json(ev)
+        except Exception:  # 連線已斷
+            CLIENTS.discard(ws)
+
+
+def _announce(ev: dict, request: Request) -> dict:
+    """同步端點（在 anyio 的工作執行緒裡）寫入成功後廣播；附上發起分頁的代號，讓它略過自己的事件。"""
+    if CLIENTS:
+        anyio.from_thread.run(_broadcast, {**ev, "client": request.headers.get("x-client-id")})
     return ev
+
+
+async def _stream_search(ws: WebSocket, q: str, mode: str):
+    loop = asyncio.get_running_loop()
+    queue: asyncio.Queue = asyncio.Queue()
+    fut = loop.run_in_executor(None, lambda: search.run(STATE["ix"], q, mode,
+                                                       lambda e: loop.call_soon_threadsafe(queue.put_nowait, e)))
+    while not (fut.done() and queue.empty()):
+        try:
+            e = await asyncio.wait_for(queue.get(), 0.2)
+        except asyncio.TimeoutError:
+            continue
+        await ws.send_json(e)
+    if fut.exception():
+        await ws.send_json({"type": "error", "message": str(fut.exception())})
+
+
+@app.websocket("/ws")
+async def websocket(ws: WebSocket):
+    await ws.accept()
+    CLIENTS.add(ws)
+    try:
+        while True:
+            msg = await ws.receive_json()
+            if msg.get("type") != "search":
+                continue
+            q, mode = str(msg.get("q", "")).strip()[:500], msg.get("mode", "direct")
+            if not q or mode not in ("direct", "agent"):
+                await ws.send_json({"type": "error", "message": "需要問題，mode 只能是 direct 或 agent"})
+                continue
+            await _stream_search(ws, q, mode)
+    except (WebSocketDisconnect, RuntimeError):
+        pass
+    finally:
+        CLIENTS.discard(ws)
 
 
 @app.get("/api/export")

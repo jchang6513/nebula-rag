@@ -20,7 +20,11 @@ umap-learn + scikit-learn HDBSCAN、FastAPI + WebSocket、Claude API（選用，
   - samples：搜尋框下的範例問題，來自資料檔（見下方「資料檔格式」）；沒有就由前端用預設
   - level 1＝概念星團（id `c*`，parent 指向領域）、level 2＝領域（id `g*`，parent null）
   - axis：概念星團的主軸兩端標籤 [左, 右]（成員在嵌入空間第一主成分的兩端筆記）；point.ax 是該點在主軸上的位置 0–1，供「展開星團」排列
-- POST /api/search {q, mode:"direct"|"agent"} → {trace_id}；M2 先同步跑完，事件存 data/traces/<id>.jsonl，前端以 GET /api/traces/<id> 取回重播（M3 改經 WS /ws 即時推送）
+- POST /api/search {q, mode:"direct"|"agent"} → {trace_id}：同步跑完，事件存 data/traces/<id>.jsonl，以 GET /api/traces/<id> 取回重播（WS 連不上時的退路）
+- WS /ws（M3）：
+  - 用戶端送 {type:"search", q, mode} → 伺服器邊產生邊推送該次搜尋的事件（格式同 trace），以 trace.end 結束；失敗送 {type:"error", message}
+  - 伺服器向所有連線廣播寫入事件（doc.upserted／doc.deleted／layout.rebuilt），附 client＝發起寫入的分頁（HTTP 標頭 X-Client-Id），分頁據此略過自己的寫入
+  - 前端邊收邊播：播到最新一筆就等下一筆；斷線 3 秒後重連，連不上就改用 POST＋GET
 - GET /api/status → {llm:{backend:"api"|"cli"|null, model}}：前端據此決定能不能開代理模式
 - 兩種模式（M5）：
   - direct：完全離線。嵌入 → 檢索 → 重排 → 規則摘錄（generator "rule"）
@@ -35,7 +39,7 @@ umap-learn + scikit-learn HDBSCAN、FastAPI + WebSocket、Claude API（選用，
   - DELETE /api/docs/<id> → doc.deleted 事件
   - POST /api/layout/rebuild → layout.rebuilt 事件；前端接著重新取 /api/layout
   - GET /api/export → 全部筆記 [{id,title,topic,theme,text}]，格式同 samples/notes.json，可再 ingest
-  - 寫入事件另附加到 data/writes.jsonl（M3 改經 WS 推送）
+  - 寫入事件另附加到 data/writes.jsonl，並經 WS /ws 廣播
   - 放置規則：xyz＝存下的 UMAP transform()；星團＝嵌入空間最近 5 則筆記的多數星團（同票取最近者）；
     ax＝同星團鄰居 ax 的相似度加權平均。星團的中心與名稱在重建前不變，size 會更新。
 - 事件（皆含 trace_id、seq、t_ms、type）：
@@ -87,5 +91,5 @@ make dev       # http://127.0.0.1:8000
 - Hugging Face 新版把模型檔存在共用的 `.cache/hf/hub/blobs/`，刪 models-- 資料夾不會釋放空間。
 
 ## 里程碑
-M0 環境 ✅ → M1 真實版面 ✅ → M2 搜尋與重播（播放控制列）✅ → M3 WebSocket 即時 → M4 寫入同步 ✅ →
-M5 LLM 代理模式（Q1/Q2、取回未引用 vs 被引用）→ M6 Three.js → M7 外部 RAG 轉接器
+M0 環境 ✅ → M1 真實版面 ✅ → M2 搜尋與重播（播放控制列）✅ → M3 WebSocket 即時 ✅ → M4 寫入同步 ✅ →
+M5 LLM 代理模式（Q1/Q2、取回未引用 vs 被引用）✅（已用模擬 LLM 驗證流程；真實 LLM 待登入後跑 evaluate --agent）→ M6 Three.js → M7 外部 RAG 轉接器

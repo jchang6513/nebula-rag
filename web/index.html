@@ -456,7 +456,7 @@ function playerUI(){
  $('pplay').textContent=R.playing?'⏸':'▶';$('pplay').setAttribute('aria-label',R.playing?'暫停':'播放');
  $('pspd').textContent=`${R.speed}×`;
  $('pseek').max=N;$('pseek').value=R.i;
- $('pinfo').innerHTML=e?`事件 ${R.i}/${N} · ${esc(EVN[e.type]||e.type)} · 實際 ${e.t_ms} ms${e.simulated?'<span class="sim">示意</span>':''}`:`事件 0/${N} · 準備重播`;
+ $('pinfo').innerHTML=(e?`事件 ${R.i}/${N} · ${esc(EVN[e.type]||e.type)} · 實際 ${e.t_ms} ms${e.simulated?'<span class="sim">示意</span>':''}`:`事件 0/${N} · 準備重播`)+(R.live?' · 即時接收中…':'');
  funUI();sideUI();
 }
 function setCandSA(){notes.forEach(n=>n.sa=S.cand.has(n)?1:.12)}
@@ -493,7 +493,7 @@ function applyEv(e,anim){
 }
 function tick(dt){
  if(!R||!R.playing)return;
- if(R.i>=R.ev.length){R.playing=false;playerUI();return}
+ if(R.i>=R.ev.length){if(R.live)return;R.playing=false;playerUI();return}
  R.acc+=dt*R.speed;
  const need=R.i?DWELL[R.ev[R.i-1].type]*(reduce?.3:1):0;
  if(R.acc>=need){R.acc=0;applyEv(R.ev[R.i],true);R.i++;playerUI()}
@@ -512,6 +512,7 @@ function startReplay(ev){
 async function search(q){
  q=q.trim();if(!q)return;
  closeSheet();toast(agentOn()?'LLM 代理模式：改寫問題、檢索、回答中…（需要幾秒）':'檢索中…');
+ if(WS&&WS.readyState===1){startReplay([]);R.live=true;WS.send(JSON.stringify({type:'search',q,mode:agentOn()?'agent':'direct'}));return}
  try{
   const {trace_id}=await api('api/search',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({q,mode:agentOn()?'agent':'direct'})});
   const ev=await api(`api/traces/${trace_id}`);
@@ -622,7 +623,7 @@ sh.addEventListener('keydown',e=>{
 // ── M4 寫入：新增／修改／刪除筆記、匯入檔案、重建版面 ──
 let writing=false;
 const X='<button class="x" type="button" data-act="close" aria-label="關閉">×</button>';
-function send(path,method,body){return api(path,{method,headers:{'Content-Type':'application/json'},body:body&&JSON.stringify(body)})}
+function send(path,method,body){return api(path,{method,headers:{'Content-Type':'application/json','X-Client-Id':CID},body:body&&JSON.stringify(body)})}
 // 寫入會改變星圖：先結束重播、收起展開與收束層級
 function prepWrite(){if(R||S)reset();if(exp)collapse();if(level)setLevel(0,true)}
 function noteAct(act,btn){
@@ -721,6 +722,33 @@ async function rebuild(btn){
  }catch(e){toast('重建失敗：'+e.message);btn.disabled=false;btn.textContent='重建版面';btn.dataset.ok='';writing=false}
 }
 $('add').onclick=createForm;
+// ── M3：WebSocket。搜尋事件邊收邊播；其他分頁的寫入即時套用 ──
+const CID=Math.random().toString(36).slice(2,10);let WS=null;
+function wsConnect(){
+ try{WS=new WebSocket(location.href.replace(/^http/,'ws').replace(/[?#].*$/,'').replace(/[^/]*$/,'')+'ws')}catch(_){WS=null;return}
+ WS.onclose=()=>{WS=null;setTimeout(wsConnect,3000)};
+ WS.onmessage=m=>{let e;try{e=JSON.parse(m.data)}catch(_){return}
+  if(e.trace_id){if(R&&R.live){R.ev.push(e);if(e.type==='trace.end'){R.live=false;history.replaceState(null,'',`?t=${e.trace_id}`);loadRecent()}playerUI()}return}
+  if(e.type==='error'){if(R&&R.live){reset()}toast('搜尋失敗：'+e.message);return}
+  if(e.client===CID)return;
+  remoteWrite(e);
+ };
+}
+// 別的分頁的寫入：不搶鏡頭，只在原地標示並提示
+function remoteWrite(e){
+ if(e.type==='doc.upserted'){
+  let n=byId.get(e.id);const T=tmap[e.cluster]||topics[0];
+  if(n){n.title=e.title;n.T=T;n.b=V(...e.xyz);n.ax=e.ax;n.fast=true}
+  else{n=noteFrom(e,false);notes.push(n);byId.set(n.id,n)}
+  ring(n.b,T.theme.col,50,900);toast(`其他分頁${e.prev_cluster?'修改':'新增'}了〈${e.title}〉`);count();idleUI();
+ }else if(e.type==='doc.deleted'){
+  const n=byId.get(e.id);if(!n)return;
+  if(sel===n)closeSheet();
+  n.alive=false;n.die=performance.now();byId.delete(n.id);ring(n.p,'#ff9d9d',80,1000);toast(`其他分頁刪除了〈${n.title}〉`);count();idleUI();
+  setTimeout(()=>{const i=notes.indexOf(n);if(i>=0)notes.splice(i,1)},1500);
+ }else if(e.type==='layout.rebuilt')toast('版面已在其他分頁重建，重新整理後會更新');
+}
+wsConnect();
 // 代理模式（M5）：伺服器有可用的 LLM 才能開；選擇記在 localStorage
 const AG=$('agent');let LLM=null;
 function agentOn(){return AG.getAttribute('aria-pressed')==='true'&&!AG.disabled}
