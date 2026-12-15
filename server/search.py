@@ -4,7 +4,7 @@
   trace.start        {q, mode, n_points}
   query.embedded     {xyz, dim, model, expanded}     查詢向量用 UMAP transform() 放進同一個 3D 空間；expanded＝依譯名表補上的原文詞
   index.hop          {from, to, layer, sim, simulated:true}  HNSW 導航示意（Qdrant 不公開走訪路徑）
-  retrieve.candidates{items:[{id, score, chunk_id}]} 向量檢索取回的候選筆記
+  retrieve.candidates{items:[{id, score, chunk_id, via}]} 混合檢索（向量＋BM25，RRF 融合）取回的候選筆記；score 以第一名為 1，via 標出哪一路找到
   rerank.done        {items:[{id, score, chunk_id}], model}    交叉編碼器重排後的前 K 則
   answer.cited       {text, cites:[id], generator}   回答與被引用的筆記
   trace.end          {ms}
@@ -17,7 +17,7 @@ import uuid
 
 import numpy as np
 
-from . import config, models, store
+from . import config, lexical, models, store
 
 N_CAND, N_TOP = 20, 5
 CITE_MIN, CITE_REL = 0.2, 0.4  # 被引用：重排分數 ≥0.2 且 ≥ 第一名的 40%
@@ -47,6 +47,16 @@ class Index:
         for ch in sorted(store.all_chunks(with_vectors=False), key=_chunk_key):
             d = self.docs.setdefault(ch["note_id"], {k: ch[k] for k in ("title", "topic", "theme")} | {"chunks": {}})
             d["chunks"][ch["chunk_id"]] = ch["text"]
+        self._lex = None
+
+    @property
+    def lex(self) -> lexical.BM25:
+        """BM25 索引：第一次搜尋時建立，寫入後作廢重建（7 千段約 1 秒）。"""
+        if self._lex is None:
+            keys = [cid for d in self.docs.values() for cid in d["chunks"]]
+            texts = [f"{d['title']}\n{t}" for d in self.docs.values() for t in d["chunks"].values()]
+            self._lex = lexical.BM25(keys, texts)
+        return self._lex
 
     # ── M4 單筆寫入：只改記憶體裡的索引與 layout.json，不重算 UMAP ──
     def point(self, nid: str) -> dict | None:
@@ -69,6 +79,7 @@ class Index:
             self.row = {i: j for j, i in enumerate(self.ids)}
         self.xyz.pop(nid, None)
         self.docs.pop(nid, None)
+        self._lex = None
         if p:
             self.layout["points"].remove(p)
             self._resize(p["cluster"], -1)
@@ -80,6 +91,7 @@ class Index:
         self.row[nid] = len(self.ids) - 1
         self.xyz[nid] = np.array(point["xyz"])
         self.docs[nid] = doc
+        self._lex = None
         self.layout["points"].append(point)
         self._resize(point["cluster"], +1)
 
@@ -174,6 +186,35 @@ def expand(q: str) -> list[str]:
     return out
 
 
+def retrieve(ix: Index, qx: str, qv: np.ndarray, hybrid: bool | None = None, k: int = N_CAND) -> list[dict]:
+    """切塊層級的混合檢索：向量與 BM25 各取前 3k 段，用 RRF 合併，再依筆記取最高分的那段。
+    向量擅長意思相近的說法，BM25 擅長專有名詞；兩路都排前面的段落分數最高。"""
+    hybrid = config.HYBRID if hybrid is None else hybrid
+    vec = [p["chunk_id"] for p, _ in store.search(qv, k * 3)]
+    lex = [c for c, _ in ix.lex.top(qx, k * 3)] if hybrid else []
+    fused = lexical.rrf(vec, lex)
+    vs, ls = set(vec), set(lex)
+    best: dict[str, dict] = {}
+    for cid, s in sorted(fused.items(), key=lambda kv: -kv[1]):
+        nid = cid.rpartition("#")[0]
+        if nid in ix.docs and nid not in best:
+            best[nid] = {"id": nid, "score": s, "chunk_id": cid,
+                         "via": [v for v, S in (("vec", vs), ("bm25", ls)) if cid in S]}
+    cand = list(best.values())[:k]
+    top = cand[0]["score"] if cand else 1
+    for c in cand:
+        c["score"] = round(c["score"] / top, 4)
+    return cand
+
+
+def rerank(ix: Index, qx: str, cand: list[dict], model=None) -> list[dict]:
+    """交叉編碼器逐一比對查詢與候選切塊（附筆記標題），依分數重排。"""
+    texts = [f"{ix.docs[c['id']]['title']}\n{ix.docs[c['id']]['chunks'][c['chunk_id']]}" for c in cand]
+    scores = (model or models.rerank)(qx, texts)
+    return sorted(({"id": c["id"], "score": round(s, 4), "chunk_id": c["chunk_id"]} for c, s in zip(cand, scores)),
+                  key=lambda r: -r["score"])
+
+
 def run(ix: Index, q: str, mode: str = "direct") -> tuple[str, list[dict]]:
     tid = uuid.uuid4().hex[:12]
     t0 = time.perf_counter()
@@ -191,20 +232,9 @@ def run(ix: Index, q: str, mode: str = "direct") -> tuple[str, list[dict]]:
         emit("query.embedded", xyz=ix.to_xyz(qv), dim=int(qv.shape[0]), model=config.EMBED_MODEL, expanded=terms)
         for h in _hops(ix, qv):
             emit("index.hop", simulated=True, **h)
-        # 取回：切塊層級檢索，再依筆記取最高分
-        best = {}
-        for payload, score in store.search(qv, N_CAND * 3):
-            nid = payload["note_id"]
-            if nid not in best or score > best[nid]["score"]:
-                best[nid] = {"id": nid, "score": round(score, 4), "chunk_id": payload["chunk_id"]}
-        cand = sorted(best.values(), key=lambda c: -c["score"])[:N_CAND]
+        cand = retrieve(ix, qx, qv)
         emit("retrieve.candidates", items=cand)
-        # 重排：交叉編碼器逐一比對查詢與候選內文
-        texts = [f"{ix.docs[c['id']]['title']}\n{ix.docs[c['id']]['chunks'][c['chunk_id']]}" for c in cand]
-        scores = models.rerank(qx, texts)
-        ranked = sorted(({"id": c["id"], "score": round(s, 4), "chunk_id": c["chunk_id"]} for c, s in zip(cand, scores)),
-                        key=lambda r: -r["score"])
-        top = ranked[:N_TOP]
+        top = rerank(ix, qx, cand)[:N_TOP]
         emit("rerank.done", items=top, model=config.RERANK_MODEL)
         emit("answer.cited", **_answer(ix, top))
         emit("trace.end", ms=round((time.perf_counter() - t0) * 1000, 1))

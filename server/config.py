@@ -17,7 +17,8 @@ def _path(key: str, default: str) -> Path:
 os.environ["HF_HOME"] = str(_path("HF_HOME", "./.cache/hf"))
 
 EMBED_MODEL = os.getenv("EMBED_MODEL", "BAAI/bge-m3")
-RERANK_MODEL = os.getenv("RERANK_MODEL", "BAAI/bge-reranker-base")
+RERANK_MODEL = os.getenv("RERANK_MODEL", "BAAI/bge-reranker-v2-m3")
+HYBRID = os.getenv("HYBRID", "0") == "1"  # 向量＋BM25 混合檢索
 QDRANT_PATH = _path("QDRANT_PATH", "./data/qdrant")
 LAYOUT_DIR = _path("LAYOUT_DIR", "./data/layout")
 TRACE_DIR = _path("TRACE_DIR", "./data/traces")

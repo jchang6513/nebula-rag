@@ -11,7 +11,7 @@ https://claude.ai/artifact/MCWVTfJ8BqAvhAN1ecbXNZ （可匯出成 Markdown，覆
 - 注意：sentence-transformers 會裝 PyTorch，.venv 可能數 GB，屬正常。
 
 ## 技術選擇
-Qdrant 本機嵌入模式（QdrantClient(path=QDRANT_PATH)）、bge-m3 嵌入（多語，1024 維；中文問題能找到英文內容）、bge-reranker-base 重排（中英雙語）、
+Qdrant 本機嵌入模式（QdrantClient(path=QDRANT_PATH)）、bge-m3 嵌入（多語，1024 維；中文問題能找到英文內容）、bge-reranker-v2-m3 重排（多語）、
 umap-learn + scikit-learn HDBSCAN、FastAPI + WebSocket、Claude API（選用，金鑰在 .env）。
 前端先沿用 prototype/ 的無建置純 JS（canvas 2D）；超過約 3,000 點再換 Three.js。
 
@@ -37,7 +37,7 @@ umap-learn + scikit-learn HDBSCAN、FastAPI + WebSocket、Claude API（選用，
   - llm.rewrite（M5）
   - query.embedded {xyz,dim,model,expanded:[原文詞]}：xyz 由存下的 UMAP transform() 算出；expanded＝依譯名表補在問題後面的原文詞（嵌入與重排都用補過的問題）
   - index.hop {from,to,layer,sim,simulated:true}：Qdrant 不公開 HNSW 走訪路徑，以真實相似度在分層近鄰圖上貪婪走訪示意
-  - retrieve.candidates {items:[{id,score,chunk_id}]}：切塊檢索後依筆記取最高分，前 20
+  - retrieve.candidates {items:[{id,score,chunk_id,via:["vec"|"bm25"]}]}：切塊檢索（HYBRID=1 時向量＋BM25 以 RRF 融合）後依筆記取最高分，前 20；score 以第一名為 1
   - rerank.done {items:[{id,score,chunk_id}],model}：交叉編碼器分數 0–1，前 5；chunk_id 是該筆記被比對的切塊
   - answer.cited {text,cites:[id],generator:"rule"|"llm"}：rule 版摘錄被引用切塊的第一句（≤100 字）；重排分數 ≥0.2 且 ≥ 第一名 40% 才算引用
   - trace.end {ms}
@@ -68,6 +68,10 @@ make dev       # http://127.0.0.1:8000
 - Qdrant 本機模式一個資料夾只能被一個程序開啟：跑 ingest／layout 前先停掉 make dev。
 - 網址加 `?t=<trace_id>` 可重播存下的搜尋；重播時空白鍵播放／暫停，左右鍵逐步。
 - 嵌入模型有 GPU（Apple MPS）就用，否則用 CPU；bge-m3 處理哈利波特七集（約 6,400 段）在 M4 的 GPU 上約 9 分鐘、CPU 約 26 分鐘。查詢不加指令前綴（只有 bge-zh 系列需要）。
+- 檢索評測：`python -m server.evaluate samples/eval-hp.json [重排模型…]`（先停 make dev）。2026-12-15 哈利波特 22 題中文問題：
+  只有向量＋v2-m3 命中@5 77%、MRR 0.51；bge-reranker-base 只有 73%／0.37（第一名命中比不重排還差）；
+  加 BM25 混合反而降到 68%（譯名表補上的 Harry、Dumbledore 幾乎每段都有，擠掉向量候選），所以 HYBRID 預設關閉；
+  每則筆記重排 2–3 段沒有更好。剩下答錯的多是抽象問題（疤痕怎麼來、佛地魔怎麼復活），要靠 M5 的 LLM 改寫查詢。
 - 舊紀錄：範例資料 bge-small 的近鄰只有約三成同主題（bge-base 約四成），分群不會和人工標的 topic 完全一致，這是嵌入本身的特性，不要硬調。
 - 切塊（server/ingest.py chunks）：依序在 Markdown 標題、空行、換行、句末標點（含英文 . ! ?）、逗號切開，再合併到約 300 字（以中文為主）或 1000 字元（以拉丁字母為主，約 200 個英文字）；標題處一定開新塊；仍過長就硬切。切塊串起來等於原文。嵌入時在內文前加上「筆記標題＋所在的標題路徑」（payload.section）。
 - 網頁上的新增／修改／刪除直接寫進 Qdrant 與 layout.json，不需停機。**`make ingest` 會整批重建、覆蓋網頁上的變動**，要保留就先從清單頁「匯出 JSON」（/api/export），再 `python -m server.ingest <匯出檔>`。

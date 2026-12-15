@@ -34,9 +34,14 @@ def embed_query(q: str) -> np.ndarray:
     return embedder().encode([config.QUERY_PREFIX + q], normalize_embeddings=True)[0]
 
 
-def rerank(q: str, texts: list[str]) -> list[float]:
-    """回傳 0–1 的相關分數。"""
-    s = np.asarray(reranker().predict([(q, t) for t in texts]), dtype=float)
-    if s.size and (s.min() < 0 or s.max() > 1):  # 原始 logit → sigmoid
+def to_unit(raw) -> list[float]:
+    """交叉編碼器分數轉成 0–1：有的模型輸出原始 logit，就過 sigmoid。"""
+    s = np.asarray(raw, dtype=float)
+    if s.size and (s.min() < 0 or s.max() > 1):
         s = 1 / (1 + np.exp(-s))
     return s.tolist()
+
+
+def rerank(q: str, texts: list[str]) -> list[float]:
+    """回傳 0–1 的相關分數。"""
+    return to_unit(reranker().predict([(q, t) for t in texts]))
