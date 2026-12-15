@@ -6,9 +6,7 @@
 自己做的簡易 RAG 伺服器（FastAPI＋Qdrant 本機模式）加上無建置的純 JS 前端。**完全離線可用、不需要 API 金鑰**；
 有 Anthropic API 金鑰或登入的 `claude` 指令時，可以再開「LLM 代理模式」。
 
-[![示範影片：旋轉星雲、切換概念星團、中文搜尋的逐步重播（點圖播放）](docs/screenshots/demo-poster.jpg)](docs/demo.mp4)
-
-▶ [示範影片（17 秒）](docs/demo.mp4)：旋轉星雲 → 切到概念星團 → 用中文問「什麼是死神的聖物」，看嵌入、導航、取回、重排、回答一步步播出來。
+https://github.com/user-attachments/assets/fe5167c2-f909-4744-b3c8-5628da1fbc23
 
 <img src="docs/screenshots/mobile-search.jpg" width="280" alt="手機版搜尋">
 
