@@ -8,7 +8,13 @@
 
 https://github.com/user-attachments/assets/fe5167c2-f909-4744-b3c8-5628da1fbc23
 
-<img src="docs/screenshots/mobile-search.jpg" width="280" alt="手機版搜尋">
+| 星雲（筆記層） | 概念星團 |
+|---|---|
+| ![星雲](docs/screenshots/desktop-nebula.jpg) | ![概念星團](docs/screenshots/desktop-concepts.jpg) |
+
+| 搜尋與重播（桌面） | 手機 |
+|---|---|
+| ![搜尋](docs/screenshots/desktop-search.jpg) | <img src="docs/screenshots/mobile-search.jpg" width="300" alt="手機版搜尋"> |
 
 影片與截圖用的資料是《哈利波特》1–7 集英文原文（一章一則、共 227 則），用中文提問。
 
