@@ -7,6 +7,8 @@
   retrieve.candidates{items:[{id, score, chunk_id, via}]} 混合檢索（向量＋BM25，RRF 融合）取回的候選筆記；score 以第一名為 1，via 標出哪一路找到
   rerank.done        {items:[{id, score, chunk_id}], model}    交叉編碼器重排後的前 K 則
   answer.cited       {text, cites:[id], generator}   回答與被引用的筆記
+  agent 模式另有：llm.rewrite {queries, lang, model, ms}、每個子查詢的 query.embedded／retrieve.candidates（帶 sub）、
+  retrieve.merged {items}、llm.error {stage, message}
   trace.end          {ms}
 """
 import json
@@ -17,7 +19,7 @@ import uuid
 
 import numpy as np
 
-from . import config, lexical, models, store
+from . import config, lexical, llm, models, store
 
 N_CAND, N_TOP = 20, 5
 CITE_MIN, CITE_REL = 0.2, 0.4  # 被引用：重排分數 ≥0.2 且 ≥ 第一名的 40%
@@ -48,6 +50,10 @@ class Index:
             d = self.docs.setdefault(ch["note_id"], {k: ch[k] for k in ("title", "topic", "theme")} | {"chunks": {}})
             d["chunks"][ch["chunk_id"]] = ch["text"]
         self._lex = None
+        # 知識庫主要語言：LLM 改寫查詢時要翻成這個語言
+        from .ingest import chunk_size
+        sample = "".join(t for d in list(self.docs.values())[:50] for t in list(d["chunks"].values())[:3])
+        self.lang = "English" if chunk_size(sample) == config.CHUNK_CHARS_LATIN else "Traditional Chinese"
 
     @property
     def lex(self) -> lexical.BM25:
@@ -215,35 +221,104 @@ def rerank(ix: Index, qx: str, cand: list[dict], model=None) -> list[dict]:
                   key=lambda r: -r["score"])
 
 
-def run(ix: Index, q: str, mode: str = "direct") -> tuple[str, list[dict]]:
-    tid = uuid.uuid4().hex[:12]
-    t0 = time.perf_counter()
-    events = []
+class Tracer:
+    """收集一次搜尋的事件；on_event 讓 M3 的 WebSocket 邊產生邊推送。"""
 
-    def emit(type_: str, **data):
-        events.append({"trace_id": tid, "seq": len(events), "t_ms": round((time.perf_counter() - t0) * 1000, 1),
-                       "type": type_, **data})
+    def __init__(self, on_event=None):
+        self.tid = uuid.uuid4().hex[:12]
+        self.t0 = time.perf_counter()
+        self.events: list[dict] = []
+        self.on_event = on_event
 
+    def __call__(self, type_: str, **data):
+        e = {"trace_id": self.tid, "seq": len(self.events), "t_ms": round((time.perf_counter() - self.t0) * 1000, 1),
+             "type": type_, **data}
+        self.events.append(e)
+        if self.on_event:
+            self.on_event(e)
+
+    def save(self):
+        config.TRACE_DIR.mkdir(parents=True, exist_ok=True)
+        with open(config.TRACE_DIR / f"{self.tid}.jsonl", "w", encoding="utf-8") as f:
+            for e in self.events:
+                f.write(json.dumps(e, ensure_ascii=False) + "\n")
+
+
+def _qx(q: str, terms: list[str]) -> str:
+    return f"{q}（{', '.join(terms)}）" if terms else q
+
+
+def _direct(ix: Index, q: str, emit: Tracer):
     with _lock:
-        emit("trace.start", q=q, mode=mode, n_points=len(ix.ids))
         terms = expand(q)
-        qx = f"{q}（{', '.join(terms)}）" if terms else q
+        qx = _qx(q, terms)
         qv = models.embed_query(qx)
-        emit("query.embedded", xyz=ix.to_xyz(qv), dim=int(qv.shape[0]), model=config.EMBED_MODEL, expanded=terms)
+        emit("query.embedded", xyz=ix.to_xyz(qv), dim=int(qv.shape[0]), model=config.EMBED_MODEL, expanded=terms, sub=None)
         for h in _hops(ix, qv):
             emit("index.hop", simulated=True, **h)
         cand = retrieve(ix, qx, qv)
-        emit("retrieve.candidates", items=cand)
+        emit("retrieve.candidates", items=cand, sub=None)
         top = rerank(ix, qx, cand)[:N_TOP]
         emit("rerank.done", items=top, model=config.RERANK_MODEL)
         emit("answer.cited", **_answer(ix, top))
-        emit("trace.end", ms=round((time.perf_counter() - t0) * 1000, 1))
 
-    config.TRACE_DIR.mkdir(parents=True, exist_ok=True)
-    with open(config.TRACE_DIR / f"{tid}.jsonl", "w", encoding="utf-8") as f:
-        for e in events:
-            f.write(json.dumps(e, ensure_ascii=False) + "\n")
-    return tid, events
+
+def _agent(ix: Index, q: str, emit: Tracer):
+    """LLM 改寫 → 每個子查詢各自檢索 → RRF 合併 → 重排 → LLM 回答。LLM 呼叫時不持有鎖，免得擋住別的搜尋。"""
+    terms = expand(q)
+    try:
+        qs, ms = llm.rewrite(q, ix.lang, terms)
+        emit("llm.rewrite", queries=qs, lang=ix.lang, model=llm.status()["model"], ms=ms)
+    except llm.LLMError as e:
+        emit("llm.error", stage="rewrite", message=str(e))
+        qs = [q]
+    with _lock:
+        lists = []
+        for k, sq in enumerate(qs):
+            sx = _qx(sq, terms) if sq == q else sq  # 改寫失敗時退回原問題，照 direct 補上譯名
+            qv = models.embed_query(sx)
+            emit("query.embedded", xyz=ix.to_xyz(qv), dim=int(qv.shape[0]), model=config.EMBED_MODEL,
+                 expanded=terms if sx != sq else [], sub=k, q=sq)
+            if k == 0:
+                for h in _hops(ix, qv):
+                    emit("index.hop", simulated=True, **h)
+            cand = retrieve(ix, sx, qv)
+            emit("retrieve.candidates", items=cand, sub=k)
+            lists.append(cand)
+        if len(lists) > 1:
+            fused = lexical.rrf(*[[c["id"] for c in L] for L in lists])
+            first = {}
+            for L in lists:
+                for c in L:
+                    first.setdefault(c["id"], c)
+            order = sorted(fused, key=lambda i: -fused[i])[:N_CAND]
+            top_s = fused[order[0]]
+            merged = [{**first[i], "score": round(fused[i] / top_s, 4)} for i in order]
+            emit("retrieve.merged", items=merged)
+        else:
+            merged = lists[0]
+        rq = f"{q}\n{qs[0]}" if qs and qs[0] != q else _qx(q, terms)
+        top = rerank(ix, rq, merged)[:N_TOP]
+        emit("rerank.done", items=top, model=config.RERANK_MODEL)
+        passages = [{"title": ix.docs[t["id"]]["title"], "text": ix.docs[t["id"]]["chunks"][t["chunk_id"]]} for t in top]
+    try:
+        text, used = llm.answer(q, passages)
+        emit("answer.cited", text=text, cites=[top[n - 1]["id"] for n in used], generator="llm",
+             model=llm.status()["model"])
+    except llm.LLMError as e:
+        emit("llm.error", stage="answer", message=str(e))
+        emit("answer.cited", **_answer(ix, top))
+
+
+def run(ix: Index, q: str, mode: str = "direct", on_event=None) -> tuple[str, list[dict]]:
+    if mode == "agent" and not llm.backend():
+        raise ValueError("沒有可用的 LLM，代理模式無法使用")
+    emit = Tracer(on_event)
+    emit("trace.start", q=q, mode=mode, n_points=len(ix.ids))
+    (_agent if mode == "agent" else _direct)(ix, q, emit)
+    emit("trace.end", ms=round((time.perf_counter() - emit.t0) * 1000, 1))
+    emit.save()
+    return emit.tid, emit.events
 
 
 def load_trace(tid: str) -> list[dict] | None:

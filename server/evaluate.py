@@ -2,6 +2,7 @@
 
 用法（先停掉 make dev，Qdrant 本機模式一次只能一個程序開）：
   python -m server.evaluate samples/eval-hp.json [重排模型 …]
+  python -m server.evaluate samples/eval-hp.json --agent   # 比較 direct 與 agent（LLM 改寫查詢）的整條流程
 指標：
   候選@20＝正確筆記有沒有進入前 20 名候選（重排救不回沒進候選的）
   命中@1、命中@5＝重排後第一名／前五名有沒有正確筆記；MRR＝第一個正確答案名次的倒數平均
@@ -17,6 +18,29 @@ def _metrics(rows: list[tuple[list[str], set[str]]]) -> dict:
     rr = [next((1 / (i + 1) for i, x in enumerate(r) if x in g), 0) for r, g in rows]
     return {"@1": sum(r[:1] != [] and r[0] in g for r, g in rows) / n,
             "@5": sum(bool(set(r[:5]) & g) for r, g in rows) / n, "MRR": sum(rr) / n}
+
+
+def agent_vs_direct(path: str):
+    """跑整條搜尋流程（含 LLM），比較重排後的名次。會呼叫 LLM：每題兩次。"""
+    import tempfile
+    config.TRACE_DIR = config.Path(tempfile.mkdtemp())  # 評測的搜尋紀錄不混進 data/traces
+    cases = json.load(open(path, encoding="utf-8"))
+    ix = search.Index()
+    for mode in ("direct", "agent"):
+        rows, errs = [], 0
+        for c in cases:
+            _, ev = search.run(ix, c["q"], mode)
+            errs += sum(e["type"] == "llm.error" for e in ev)
+            top = next(e for e in ev if e["type"] == "rerank.done")["items"]
+            rows.append(([x["id"] for x in top], set(c["gold"])))
+            if mode == "agent":
+                rw = next((e["queries"] for e in ev if e["type"] == "llm.rewrite"), [])
+                ans = next(e for e in ev if e["type"] == "answer.cited")
+                hit = next((i + 1 for i, x in enumerate(rows[-1][0]) if x in rows[-1][1]), "-")
+                print(f"  {c['q']}（第 {hit} 名）｜{' ／ '.join(rw)}\n    {ans['text'][:120]}")
+        m = _metrics(rows)
+        print(f"【{mode}】命中@1 {m['@1']:.0%}  命中@5 {m['@5']:.0%}  MRR {m['MRR']:.2f}" + (f"  LLM 錯誤 {errs} 次" if errs else ""))
+    store.close()
 
 
 def main(path: str, rerankers: list[str]):
@@ -57,4 +81,7 @@ def main(path: str, rerankers: list[str]):
 
 
 if __name__ == "__main__":
+    if "--agent" in sys.argv:
+        agent_vs_direct(next((a for a in sys.argv[1:] if not a.startswith("--")), "samples/eval-hp.json"))
+        sys.exit()
     main(sys.argv[1] if len(sys.argv) > 1 else "samples/eval-hp.json", sys.argv[2:] or [config.RERANK_MODEL])

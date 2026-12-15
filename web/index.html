@@ -66,7 +66,8 @@ h1{margin:0;font:700 30px/1.05 "Space Grotesk","Noto Sans TC",sans-serif}
 #fun{position:fixed;left:16px;right:16px;top:calc(env(safe-area-inset-top) + 148px);display:flex;gap:6px;overflow-x:auto;pointer-events:none;opacity:0;transition:opacity .3s}
 #fun.on{opacity:1}
 #fun{max-width:880px;margin:0 auto}
-@media (max-width:480px){.st .lg{display:none}.st{padding:5px 5px}.st .sim{font-size:10px;padding:0 2px;margin-left:2px}}
+@media (max-width:480px){.st .lg{display:none}.st{padding:5px 5px}.st .sim{font-size:10px;padding:0 2px;margin-left:2px}
+ #fun.six{gap:4px}#fun.six .st{padding:4px 3px;font-size:10px}#fun.six .st b{font-size:12px}#fun.six .st .sim{display:none}}
 .st{flex:1 1 0;padding:5px 7px;border-radius:10px;border:1px solid var(--line);background:var(--panel);font-size:12px;color:var(--mute);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .st b{display:block;font:700 15px/1.2 "Space Grotesk",sans-serif;color:var(--ink)}
 .st.now{border-color:var(--cy);color:var(--cy)}
@@ -94,6 +95,11 @@ form{display:flex;gap:8px}
 #q::placeholder{color:#7d8aa0}
 .pri{height:48px;padding:0 18px;border-radius:24px;border:0;background:var(--cy);color:#03121a;font-weight:700}
 #add{width:48px;height:48px;border-radius:24px;border:1px solid var(--line);background:var(--panel);font-size:24px;line-height:1}
+#agent{flex:none;height:48px;padding:0 12px;border-radius:24px;border:1px solid var(--line);background:var(--panel);font:600 13px/1 "Space Grotesk",sans-serif;color:var(--mute)}
+#agent[aria-pressed=true]{border-color:var(--cy);color:var(--cy);background:rgba(143,211,255,.1)}
+#agent:disabled{opacity:.35}
+.ref li.unc{opacity:.55}
+.rw{font-size:13px;color:var(--mute);margin:4px 0 8px}.rw b{color:var(--cy);font-weight:600;margin-right:4px}
 #sheet{position:fixed;left:12px;right:12px;bottom:calc(env(safe-area-inset-bottom) + 128px);max-width:560px;margin:0 auto;max-height:44vh;overflow:auto;background:var(--panel);border:1px solid var(--line);border-radius:18px;padding:16px 16px 14px;backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);transform:translateY(20px);opacity:0;pointer-events:none;transition:.25s}
 #sheet.on{transform:none;opacity:1;pointer-events:auto}
 #sheet{bottom:calc(var(--dockh,120px) + 8px);max-height:min(44vh,calc(100vh - var(--dockh,120px) - 130px))}
@@ -157,7 +163,7 @@ body.playing #hint{display:none}
  #side #sheet label.note{margin:8px 0 3px}
  #side .row a{height:30px;padding:0 12px;border-radius:8px;font-size:12px}
  #side .lst button{font-size:13px;padding:5px 4px}#side .lst span{font-size:11px}#side #sheet h2 small{font-size:11px}
- #add{width:36px;height:36px;font-size:18px}
+ #add{width:36px;height:36px;font-size:18px}#agent{height:36px;padding:0 10px;font-size:12px}
  #side #idle .dom ul button{padding-left:26px}
  .row{margin-top:10px;gap:6px}.row button{height:30px;padding:0 12px;border-radius:8px;font-size:12px}
  #side #idle .keys{font-size:12px;line-height:1.8}#side #idle kbd{font-size:11px}
@@ -230,6 +236,7 @@ body.playing #hint{display:none}
 <div class="chips" id="chips"></div>
 <form id="sf">
 <input id="q" type="search" placeholder="問你的知識庫…" aria-label="搜尋知識庫" autocomplete="off">
+<button id="agent" type="button" aria-pressed="false" title="代理模式：LLM 改寫問題、用中文回答">LLM</button>
 <button class="pri" type="submit">搜尋</button>
 <button id="add" type="button" aria-label="新增筆記" title="新增筆記">＋</button>
 </form>
@@ -425,16 +432,22 @@ function near(n,k){return notes.filter(m=>m!==n&&m.alive).sort((a,b)=>dist(a.b,n
 
 // ── 搜尋＝事件重播：每一格只用當下已套用的事件，候選出現前不暗示答案 ──
 const STEPS=[['query.embedded','嵌入查詢'],['index.hop','<span class="lg">HNSW </span>導航'],['retrieve.candidates','取回候選'],['rerank.done','重新排序'],['answer.cited','生成答案']];
-const EVN={'trace.start':'開始','query.embedded':'查詢已嵌入','index.hop':'索引導航','retrieve.candidates':'取回候選','rerank.done':'重排完成','answer.cited':'生成回答','trace.end':'結束'};
-const DWELL={'trace.start':900,'query.embedded':1500,'index.hop':450,'retrieve.candidates':1400,'rerank.done':1400,'answer.cited':1600,'trace.end':400};
+const EVN={'trace.start':'開始','llm.rewrite':'LLM 改寫問題','retrieve.merged':'合併候選','llm.error':'LLM 失敗','query.embedded':'查詢已嵌入','index.hop':'索引導航','retrieve.candidates':'取回候選','rerank.done':'重排完成','answer.cited':'生成回答','trace.end':'結束'};
+const DWELL={'trace.start':900,'llm.rewrite':1800,'retrieve.merged':1200,'llm.error':1800,'query.embedded':1500,'index.hop':450,'retrieve.candidates':1400,'rerank.done':1400,'answer.cited':1600,'trace.end':400};
 const SPEEDS=[.5,1,2];
 function applied(type){return R?R.ev.slice(0,R.i).filter(e=>e.type===type):[]}
 function funUI(){
  if(!R){$('fun').classList.remove('on');return}
- const emb=applied('query.embedded')[0],hops=applied('index.hop'),cand=applied('retrieve.candidates')[0],rr=applied('rerank.done')[0],an=applied('answer.cited')[0];
- const done=[!!emb,!!cand,!!cand,!!rr,!!an],cnt=[emb?`${emb.dim} 維`:'…',hops.length?`${hops.length} 跳`:'…',cand?`${cand.items.length} 筆`:'…',rr?`${rr.items.length} 筆`:'…',an?`${an.cites.length} 則`:'…'];
+ const emb=applied('query.embedded')[0],hops=applied('index.hop'),cand=applied('retrieve.merged')[0]||applied('retrieve.candidates').slice(-1)[0],rr=applied('rerank.done')[0],an=applied('answer.cited')[0];
+ let done=[!!emb,!!cand,!!cand,!!rr,!!an],cnt=[emb?`${emb.dim} 維`:'…',hops.length?`${hops.length} 跳`:'…',cand?`${cand.items.length} 筆`:'…',rr?`${rr.items.length} 筆`:'…',an?`${an.cites.length} 則`:'…'];
+ let steps=STEPS;
+ if(R.ev[0]&&R.ev[0].mode==='agent'){
+  const rw=applied('llm.rewrite')[0],er=applied('llm.error').find(x=>x.stage==='rewrite');
+  steps=[['llm.rewrite','LLM 改寫'],...STEPS.slice(0,4),['answer.cited','LLM 回答']];
+  done=[!!(rw||er),...done];cnt=[rw?`${rw.queries.length} 句`:er?'失敗':'…',...cnt];
+ }
  const now=done.indexOf(false);
- $('fun').innerHTML=STEPS.map(([k,s],i)=>`<div class="st ${done[i]?'done':i===now?'now':''}"><b>${cnt[i]}</b>${s}${k==='index.hop'?'<span class="sim">示意</span>':''}</div>`).join('');$('fun').classList.add('on');
+ $('fun').innerHTML=steps.map(([k,s],i)=>`<div class="st ${done[i]?'done':i===now?'now':''}"><b>${cnt[i]}</b>${s}${k==='index.hop'?'<span class="sim">示意</span>':''}</div>`).join('');$('fun').classList.add('on');$('fun').classList.toggle('six',steps.length>5);
 }
 function playerUI(){
  const P=$('player');if(!R){P.classList.remove('on');document.body.classList.remove('playing');funUI();sideUI();return}
@@ -451,17 +464,21 @@ function applyEv(e,anim){
  const now=performance.now();
  switch(e.type){
  case 'trace.start':
-  S={q:e.q,qp:null,from:V(cam.x,cam.y-90,cam.z),t0:0,stage:0,hops:[],head:null,cand:new Set(),top:[],ans:null,wave:null,cites:[]};
+  S={q:e.q,mode:e.mode,qp:null,qps:[],rw:null,err:[],from:V(cam.x,cam.y-90,cam.z),t0:0,stage:0,hops:[],head:null,cand:new Set(),top:[],ans:null,wave:null,cites:[]};
   notes.forEach(n=>{n.sa=1;n.hit=0;n.sim=0});Object.assign(camT,center());zoomT=1;break;
  case 'query.embedded':
+  if(e.sub>0){S.qps.push({p:V(...e.xyz),t0:anim?now:-1e9,label:`Q${e.sub+1}`});break}
   S.qp=V(...e.xyz);S.t0=anim?now:-1e9;S.exp=e.expanded||[];break;
+ case 'llm.rewrite':S.rw=e.queries;if(anim)toast('LLM 改寫成：'+e.queries.map((x,i)=>`Q${i+1} ${x}`).join('／'));break;
+ case 'llm.error':S.err.push(e);if(anim)toast(`LLM 失敗（${e.stage==='rewrite'?'改寫':'回答'}）：${e.message}；改用離線做法`);break;
+ case 'retrieve.merged':S.cand=new Set(e.items.map(c=>byId.get(c.id)).filter(Boolean));S.wave=null;setCandSA();fit([...S.cand],1.3);break;
  case 'index.hop':{
   S.stage=1;const to=byId.get(e.to),fr=byId.get(e.from);
   if(!S.hops.length&&fr)S.hops.push({n:fr,l:e.layer});
   if(to){S.hops.push({n:to,l:e.layer});S.head=to;Object.assign(camT,to.b);zoomT=1.1;if(anim)ring(to.p,'#8fd3ff',30,500)}
   break}
  case 'retrieve.candidates':
-  S.stage=2;S.head=null;S.cand=new Set(e.items.map(c=>byId.get(c.id)).filter(Boolean));
+  S.stage=2;S.head=null;{const C=e.items.map(c=>byId.get(c.id)).filter(Boolean);S.cand=e.sub>0?new Set([...S.cand,...C]):new Set(C)}
   fit([...S.cand],1.3);
   if(anim&&ST.wave&&S.qp&&S.cand.size){S.wave={t0:now,R:Math.max(...[...S.cand].map(n=>dist(n.b,S.qp)))*1.15,dur:1100}}else setCandSA();
   break;
@@ -494,9 +511,9 @@ function startReplay(ev){
 }
 async function search(q){
  q=q.trim();if(!q)return;
- closeSheet();toast('檢索中…');
+ closeSheet();toast(agentOn()?'LLM 代理模式：改寫問題、檢索、回答中…（需要幾秒）':'檢索中…');
  try{
-  const {trace_id}=await api('api/search',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({q,mode:'direct'})});
+  const {trace_id}=await api('api/search',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({q,mode:agentOn()?'agent':'direct'})});
   const ev=await api(`api/traces/${trace_id}`);
   history.replaceState(null,'',`?t=${trace_id}`);
   $('toast').classList.remove('on');startReplay(ev);loadRecent();
@@ -515,6 +532,10 @@ function drawSearch(t){
  if(S.stage>=3){cx.strokeStyle=ACC();cx.lineWidth=1.4;const a=S.ans?pj(S.ans):q;S.top.forEach(n=>{cx.globalAlpha=.75;line(a,n.q);if(ST.grid&&S.stage>=4&&n===hov)mono(`d ${(1-n.sim).toFixed(2)}`,(a.x+n.q.x)/2,(a.y+n.q.y)/2-4,ACC(),.8)})}
  if(S.wave){const k=Math.max(0,Math.min(1,(t-S.wave.t0)/S.wave.dur)),Rw=S.wave.R*(1-(1-k)**2);notes.forEach(n=>{if(n.alive&&!n.hit&&dist(n.b,S.qp)<Rw)n.hit=t});const rr=Rw*q.s*unit;cx.globalAlpha=.05*(1-k*.5);cx.fillStyle='#8fd3ff';cx.beginPath();cx.arc(q.x,q.y,rr,0,6.283);cx.fill();cx.globalAlpha=.6*(1-k*.6);cx.strokeStyle='#cfe6ff';cx.lineWidth=1.5;cx.stroke();cx.globalAlpha=.25*(1-k);cx.beginPath();cx.arc(q.x,q.y,rr*.85,0,6.283);cx.stroke();if(k>=1){S.wave=null;setCandSA()}}
  S.qsc=q;
+ // 代理模式的其他子查詢（Q2…）：較小的白點，標上編號，候選階段連到候選
+ S.qps.forEach(o=>{const kk=Math.max(0,Math.min(1,(t-o.t0)/800)),e=1-(1-kk)**3,p=pj(V(lerp(S.from.x,o.p.x,e),lerp(S.from.y,o.p.y,e),lerp(S.from.z,o.p.z,e))),rr=12*p.s*unit;
+  cx.globalAlpha=S.stage>=4?.5:.9;cx.drawImage(glow('#cfe6ff'),p.x-rr,p.y-rr,rr*2,rr*2);mono(o.label,p.x,p.y-rr-4,'#cfe6ff',.9)});
+ if(S.qps.length&&S.stage<4)mono('Q1',q.x,q.y-18*q.s*unit-4,'#ffffff',.9);
  const r=(S.stage>=4?34:18)*q.s*unit;
  if(S.stage<4){cx.globalAlpha=1;cx.drawImage(glow('#ffffff'),q.x-r,q.y-r,r*2,r*2)}
  else{const a=pj(S.ans),pulse=1+Math.sin(t/300)*.08;cx.globalAlpha=1;cx.drawImage(glow(ACC()),a.x-r*pulse,a.y-r*pulse,r*2*pulse,r*2*pulse)}
@@ -523,10 +544,12 @@ function answer(e){
  S.ansEv=e;
  sheet(`<button class="x" type="button" data-act="close" aria-label="關閉">×</button>
  <h2>${esc(S.q)}</h2>
+ ${S.rw?`<div class="rw">${S.rw.map((x,i)=>`<div><b>Q${i+1}</b>${esc(x)}</div>`).join('')}</div>`:''}
  ${S.exp&&S.exp.length?`<p class="note">依譯名表補上原文：${S.exp.map(esc).join('、')}</p>`:''}
+ ${S.err.length?`<p class="note">LLM 失敗（${S.err.map(x=>(x.stage==='rewrite'?'改寫':'回答')+'：'+esc(x.message)).join('；')}），改用離線做法。</p>`:''}
  <p>${esc(e.text)}</p>
- <ul class="ref">${S.top.map(n=>`<li data-id="${esc(n.id)}">${S.cites.includes(n.id)?'◆ ':''}${esc(n.title)}<span>${(n.sim*100|0)}%</span></li>`).join('')}</ul>
- <p class="note">${e.generator==='rule'?'離線模式：摘錄被引用筆記中命中段落的第一句（未使用 LLM）':'由 LLM 生成'}。百分比是重排模型的相關度，◆ 為被引用；點一則可看命中的段落。</p>
+ <ul class="ref">${S.top.map((n,i)=>`<li data-id="${esc(n.id)}"${e.generator==='llm'&&!S.cites.includes(n.id)?' class="unc"':''}>${e.generator==='llm'?`[${i+1}] `:''}${S.cites.includes(n.id)?'◆ ':''}${esc(n.title)}<span>${(n.sim*100|0)}%</span></li>`).join('')}</ul>
+ <p class="note">${e.generator==='rule'?'離線模式：摘錄被引用筆記中命中段落的第一句（未使用 LLM）。':`由 LLM（${esc(e.model||'')}）依下列 5 段回答，[n] 對應編號；灰色是取回但沒被引用的。`}百分比是重排模型的相關度，◆ 為被引用；點一則可看命中的段落。</p>
  <div class="row"><button type="button" data-act="replay">從頭重播</button><button type="button" data-act="reset">回到星雲</button></div>`);
 }
 function reset(keepUrl){R=null;S=null;playerUI();notes.forEach(n=>n.sa=1);Object.assign(camT,center());zoomT=1;closeSheet();if(!keepUrl&&location.search)history.replaceState(null,'',location.pathname)}
@@ -698,6 +721,12 @@ async function rebuild(btn){
  }catch(e){toast('重建失敗：'+e.message);btn.disabled=false;btn.textContent='重建版面';btn.dataset.ok='';writing=false}
 }
 $('add').onclick=createForm;
+// 代理模式（M5）：伺服器有可用的 LLM 才能開；選擇記在 localStorage
+const AG=$('agent');let LLM=null;
+function agentOn(){return AG.getAttribute('aria-pressed')==='true'&&!AG.disabled}
+AG.onclick=()=>{const on=!agentOn();AG.setAttribute('aria-pressed',on);try{localStorage.setItem('nebula-agent',on?'1':'')}catch(_){}toast(on?`代理模式：LLM（${LLM.model}）改寫問題、用中文回答`:'離線模式：不使用 LLM')};
+api('api/status').then(s=>{LLM=s.llm;if(!LLM||!LLM.backend){AG.disabled=true;AG.title='沒有可用的 LLM：在 .env 設定 ANTHROPIC_API_KEY，或登入 claude 指令';return}
+ AG.title=`代理模式：LLM（${LLM.model}）改寫問題、用中文回答`;let on=false;try{on=localStorage.getItem('nebula-agent')==='1'}catch(_){}AG.setAttribute('aria-pressed',on)}).catch(()=>{AG.disabled=true});
 // 匯入：每個檔案一則筆記。Markdown 第一個 # 標題當標題，否則用檔名
 $('file').onchange=async e=>{
  const fs=[...e.target.files];e.target.value='';if(!fs.length||writing)return;

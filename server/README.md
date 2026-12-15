@@ -8,3 +8,7 @@
 - write.py（M4）：單筆新增／修改／刪除（UMAP transform 放點、最近 5 則多數決定星團，不動其他星）、重建版面、匯出；寫入事件記在 data/writes.jsonl
 - search.py：一次搜尋＝一串事件（契約見 ../CLAUDE.md），存 data/traces/<id>.jsonl
 - main.py：/api/layout、/api/search、/api/traces、/api/docs（GET／POST／PUT／DELETE）、/api/layout/rebuild、/api/export，並提供 web/ 靜態檔（/ws 屬於 M3）
+- search.py：一次搜尋＝一串事件。direct 完全離線；agent（M5）由 LLM 改寫成 Q1、Q2 各自檢索、RRF 合併、重排後由 LLM 回答
+- llm.py：LLM 後端（Anthropic API → claude CLI → 無），改寫與回答的提示詞；LLM=mock 是測試用的假 LLM
+- lexical.py：BM25＋RRF（HYBRID=1 才用）
+- evaluate.py：檢索評測（samples/eval-hp.json）；--agent 比較 direct 與 agent 整條流程

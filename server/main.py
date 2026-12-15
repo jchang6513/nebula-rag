@@ -10,7 +10,7 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import config, models, search, store, write
+from . import config, llm, models, search, store, write
 
 STATE: dict = {}
 
@@ -58,10 +58,18 @@ def get_layout():
 
 @app.post("/api/search")
 def post_search(req: SearchReq):
-    if req.mode != "direct":
-        raise HTTPException(400, "代理模式（agent）屬於 M5，尚未實作")
-    tid, _ = search.run(STATE["ix"], req.q.strip(), req.mode)
+    if req.mode not in ("direct", "agent"):
+        raise HTTPException(400, "mode 只能是 direct 或 agent")
+    try:
+        tid, _ = search.run(STATE["ix"], req.q.strip(), req.mode)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
     return {"trace_id": tid}
+
+
+@app.get("/api/status")
+def get_status():
+    return {"llm": llm.status()}
 
 
 @app.get("/api/traces")
