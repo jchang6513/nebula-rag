@@ -3,3 +3,11 @@ data/
 .cache/
 .env
 __pycache__/
+.DS_Store
+*.log
+# 測試時的零散截圖；README 用的截圖放在 docs/screenshots/
+/*.png
+/*.jpg
+# 書籍原文有版權，只放 data/，不進 git
+*.txt
+!requirements.txt
